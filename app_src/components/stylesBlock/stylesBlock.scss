@@ -77,6 +77,25 @@
     margin-left: 8px;
   }
 }
+// Too narrow for the two side by side: one above the other, each with its whole label
+@media (max-width: 299px) {
+  .style-add {
+    flex-direction: column;
+    align-items: stretch;
+    BUTTON {
+      width: 100%;
+    }
+    BUTTON + BUTTON {
+      margin: 6px 0 0;
+    }
+  }
+}
+// ...and the styles keep the room the two need
+@media (max-width: 299px) and (min-height: 451px) {
+  .bottom-block.styles-block {
+    min-height: 115px;
+  }
+}
 
 .folder-item {
   &.m-folder-drop-before {
