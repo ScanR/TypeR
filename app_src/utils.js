@@ -9,6 +9,7 @@ import { resolveStylePointText } from "./textLayerPayload";
 import { planAlignment } from "./oneClick/alignPlan";
 import { keepPastedTexts } from "./oneClick/pasteTargets";
 import { noteTourEvent } from "./tourEvents";
+import { queryPanel, panelElementById } from "./panelParts";
 import { findNewerReleases, pickUpdateDownloadUrl } from "./updateLogic";
 import { installUpdateInPlace, uint8ToBase64 } from "./updateInstaller";
 import { UPDATE_TEST_CONFIG_FILE, parseUpdateTestConfig } from "./updateTestMode";
@@ -1252,8 +1253,8 @@ const resizeTextArea = (defer = false) => {
     });
     return;
   }
-  const textArea = document.querySelector(".text-area");
-  const textLines = document.querySelector(".text-lines");
+  const textArea = queryPanel(".text-area");
+  const textLines = queryPanel(".text-lines");
   // Without a WebView, the textarea covers the visible sheet only while editing (textBlock.jsx)
   if (textArea && textLines && !textArea.classList.contains("m-inpanel-editing")) {
     // A hidden panel measures 0: applying it would collapse the textarea and
@@ -1287,7 +1288,7 @@ const scrollToLine = (lineIndex, delay = 100) => {
   const target = Math.max(0, current - SCROLL_CONTEXT_LINES);
   const scroll = () => {
     if (cancelled) return false;
-    const textLines = document.querySelector(".text-lines");
+    const textLines = queryPanel(".text-lines");
     const sheet = textLines && textLines.parentElement;
     if (!sheet) return false;
     let top = scriptRowTop(textLines, target);
@@ -1309,7 +1310,7 @@ const scrollToLine = (lineIndex, delay = 100) => {
 
 const scrollToStyle = (styleId, delay = 100) => {
   setTimeout(() => {
-    const style = document.getElementById(styleId);
+    const style = panelElementById(styleId);
     if (style) style.scrollIntoView();
   }, delay);
 };

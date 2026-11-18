@@ -2,6 +2,7 @@ import { buildFolderExport } from "../../librarySerialization";
 import "./stylesBlock.scss";
 
 import React from "react";
+import { DetachButton } from "../../panelParts";
 import deepClone from "../../deepClone";
 import PropTypes from "prop-types";
 import { FiArrowRightCircle, FiPlus, FiFolderPlus, FiChevronDown, FiChevronUp, FiCopy, FiClipboard, FiTrash2, FiPlusSquare, FiEye, FiEyeOff, FiMinus, FiInfo, FiX, FiDownload } from "react-icons/fi";
@@ -57,7 +58,7 @@ const StylesBlock = React.memo(function StylesBlock() {
     e.preventDefault();
     e.stopPropagation();
     context.dispatch({ type: "setCurrentStyleId", id: style.id });
-    setStyleContextMenu({ type: "style", style, folderId: style.folder || null, x: e.clientX, y: e.clientY });
+    setStyleContextMenu({ type: "style", style, folderId: style.folder || null, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument });
   }, [context.dispatch]);
 
   const openFolderContextMenu = React.useCallback((e, folderId) => {
@@ -65,7 +66,7 @@ const StylesBlock = React.memo(function StylesBlock() {
     if (!e.currentTarget.contains(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
-    setStyleContextMenu({ type: "folder", folderId: folderId || null, x: e.clientX, y: e.clientY });
+    setStyleContextMenu({ type: "folder", folderId: folderId || null, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument });
   }, []);
 
   React.useEffect(() => {
@@ -73,15 +74,18 @@ const StylesBlock = React.memo(function StylesBlock() {
     const closeOnEscape = (e) => {
       if (e.key === "Escape") closeStyleContextMenu();
     };
-    document.addEventListener("mousedown", closeStyleContextMenu);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("blur", closeStyleContextMenu);
-    window.addEventListener("resize", closeStyleContextMenu);
+    // The styles can be shown in a window of their own (panelParts.js)
+    const doc = styleContextMenu.doc || document;
+    const view = doc.defaultView || window;
+    doc.addEventListener("mousedown", closeStyleContextMenu);
+    doc.addEventListener("keydown", closeOnEscape);
+    view.addEventListener("blur", closeStyleContextMenu);
+    view.addEventListener("resize", closeStyleContextMenu);
     return () => {
-      document.removeEventListener("mousedown", closeStyleContextMenu);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("blur", closeStyleContextMenu);
-      window.removeEventListener("resize", closeStyleContextMenu);
+      doc.removeEventListener("mousedown", closeStyleContextMenu);
+      doc.removeEventListener("keydown", closeOnEscape);
+      view.removeEventListener("blur", closeStyleContextMenu);
+      view.removeEventListener("resize", closeStyleContextMenu);
     };
   }, [styleContextMenu, closeStyleContextMenu]);
 
@@ -260,8 +264,8 @@ const StylesBlock = React.memo(function StylesBlock() {
           className="style-context-menu hostBgdLight hostBrdContrast"
           role="menu"
           style={{
-            left: Math.max(4, Math.min(styleContextMenu.x, window.innerWidth - 196)),
-            top: Math.max(4, Math.min(styleContextMenu.y, window.innerHeight - (styleContextMenu.type === "style" ? 246 : 146))),
+            left: Math.max(4, Math.min(styleContextMenu.x, ((styleContextMenu.doc && styleContextMenu.doc.defaultView) || window).innerWidth - 196)),
+            top: Math.max(4, Math.min(styleContextMenu.y, ((styleContextMenu.doc && styleContextMenu.doc.defaultView) || window).innerHeight - (styleContextMenu.type === "style" ? 246 : 146))),
           }}
           onMouseDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -324,6 +328,7 @@ const StylesBlock = React.memo(function StylesBlock() {
         <button className="topcoat-button--large" data-tour="add-style" onClick={() => context.dispatch({ type: "setModal", modal: "editStyle", data: { create: true } })}>
           <FiPlus size={18} /> {locale.addStyle}
         </button>
+        <DetachButton part="styles" />
       </div>
     </FontPreviewContext.Provider>
   );
@@ -817,8 +822,9 @@ const StyleItem = React.memo(function StyleItem(props) {
       // The field only blurs when it had the focus: +/- alone never clear it
       setQuickSizeOverride(null);
     }, 150);
-    if (quickWrapRef.current && quickWrapRef.current.contains(document.activeElement)) {
-      document.activeElement.blur();
+    const active = quickWrapRef.current && quickWrapRef.current.ownerDocument.activeElement;
+    if (active && quickWrapRef.current.contains(active)) {
+      active.blur();
     }
   };
   const stopQuickEvent = (e) => e.stopPropagation();
@@ -849,16 +855,17 @@ const StyleItem = React.memo(function StyleItem(props) {
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData(styleDragMime, props.style.id);
     e.dataTransfer.setData("text/plain", props.style.id);
-    const preview = document.createElement("div");
+    const doc = e.currentTarget.ownerDocument || document;
+    const preview = doc.createElement("div");
     preview.className = "style-drag-preview";
-    const color = document.createElement("span");
+    const color = doc.createElement("span");
     color.className = "style-drag-preview-color";
     color.style.background = rgbToHex(textStyle.color);
-    const name = document.createElement("span");
+    const name = doc.createElement("span");
     name.textContent = props.style.name;
     preview.appendChild(color);
     preview.appendChild(name);
-    document.body.appendChild(preview);
+    doc.body.appendChild(preview);
     e.dataTransfer.setDragImage(preview, 12, 14);
     window.setTimeout(() => {
       if (preview.parentNode) preview.parentNode.removeChild(preview);

@@ -6,6 +6,7 @@ import { csInterface, getHotkeyPressed, isHostActionPending, isPanelIdle, isPane
 import { useContext } from "./context";
 import { shortcutCommands } from "./shortcutCommands";
 import { isBlockingModal } from "./whatsNewSession";
+import { panelDocuments } from "./panelParts";
 
 const intervalTime = 75;
 // After a few idle minutes the keyboard poll slows to this rate: even 13 host
@@ -98,13 +99,14 @@ const matchMouseBinding = (state, shortcut) => {
 // A textarea keeps document.activeElement after the user goes back to the
 // canvas (UXP's WebView always, CEP's window too), and the shortcuts must
 // work there; keystrokes only reach the panel while its document has focus.
-const isFormFieldActive = () => {
-  if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
-  const active = document.activeElement;
+// A part of the panel shown in a window of its own (panelParts.js) counts too.
+const isFormFieldActive = () => panelDocuments().some((doc) => {
+  if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return false;
+  const active = doc.activeElement;
   if (!active) return false;
   const tagName = active.tagName;
   return active.isContentEditable || tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
-};
+});
 
 // Decides when a matched shortcut runs. Pure apart from the injected clock and
 // timer, so scripts/testShortcuts.js can drive it.

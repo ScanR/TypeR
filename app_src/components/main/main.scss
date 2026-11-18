@@ -58,4 +58,113 @@
 }
 .footer-block {
     flex: 0 0 auto;
+    // At the bottom even when no block above it grows (parts shown elsewhere)
+    margin-top: auto;
+}
+
+// A part of the panel in a window of its own, in TypeR Studio (panelParts.js)
+.typer-part {
+    height: 100%;
+    // Its window is short, not the panel's: nothing of it is put away
+    .preview-bottom,
+    .style-btn-list {
+        display: flex;
+    }
+    & > .preview-block {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+    .preview-top {
+        margin-bottom: 0;
+    }
+}
+.typer-part--actions > .preview-block {
+    padding-bottom: 10px;
+}
+
+// The button that opens a part in a panel of its own (TypeR Studio, panelParts.js): seen
+// only while the pointer is over its part, and where there's room for it
+.typer-detach {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s;
+    svg {
+        width: 11px;
+        height: 11px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.3;
+    }
+    &:hover {
+        background: #288edf;
+        color: #fff;
+    }
+}
+.preview-top:hover .typer-detach--actions,
+.preview-bottom:hover .typer-detach--shaper,
+.tab-bar:hover .typer-detach--text,
+.styles-block:hover .typer-detach--styles,
+.typer-detach:focus-visible {
+    opacity: 0.75;
+    pointer-events: auto;
+}
+.tab-bar:has(+ .text-block:hover) .typer-detach--text {
+    opacity: 0.75;
+    pointer-events: auto;
+}
+.typer-detach:hover {
+    opacity: 1 !important;
+}
+// Over a corner or a line, the buttons that have no row of their own
+.preview-top,
+.style-add {
+    position: relative;
+}
+.typer-detach--actions,
+.typer-detach--styles {
+    position: absolute;
+    z-index: 3;
+    background: #555;
+    color: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    .light-theme & {
+        background: rgba(255, 255, 255, 0.95);
+        color: rgba(0, 0, 0, 0.75);
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.15);
+    }
+}
+.typer-detach--actions {
+    top: -10px;
+    right: -10px;
+}
+.style-add > .typer-detach--styles {
+    top: -8px;
+    right: 10px;
+    width: 16px;
+    margin: 0;
+}
+.tab-bar-list > .typer-detach--text {
+    align-self: center;
+    margin: 0 4px 0 auto;
+}
+.preview-textshaper-title > .typer-detach--shaper {
+    width: 14px;
+    height: 14px;
+    margin-left: 4px;
+}
+.preview-textshaper-title:has(> .typer-detach) {
+    max-width: 110px;
 }

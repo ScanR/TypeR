@@ -18,6 +18,7 @@ import TextShapeRFitPreview from "../textShapeRFitPreview";
 import { createPanelSnapshotQueue } from "./panelSnapshot";
 import { getInterfaceLanguage } from "../../interfaceLanguage";
 import { loadTextShapeREngine } from "../../textShapeREngineLoader";
+import { DetachButton, PanelPart } from "../../panelParts";
 
 const requestPanelSnapshot = createPanelSnapshotQueue((script, callback) => csInterface.evalScript(script, callback));
 const normalizeLayerText = (text) => String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
@@ -1228,6 +1229,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
   return (
     <React.Fragment>
       <style type="text/css">{fontPreviewRegistry.css}</style>
+      <PanelPart part="actions" inner="preview-block">
       <div className="preview-top">
         {context.state.multiBubbleMode && context.state.storedSelections && context.state.storedSelections.length > 0 && (
           <div className="preview-top_selection-controls">
@@ -1315,7 +1317,10 @@ const PreviewBlock = React.memo(function PreviewBlock() {
             </div>
           )}
         </div>}
+        <DetachButton part="actions" />
       </div>
+      </PanelPart>
+      <PanelPart part="shaper" inner="preview-block" head={<style type="text/css">{fontPreviewRegistry.css}</style>}>
       {(uiVisible.previewNav !== false || uiVisible.previewWidget !== false) && (
       <div className="preview-bottom">
         {uiVisible.previewNav !== false && (
@@ -1342,6 +1347,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
             <div className="preview-textshaper-head">
               <div className="preview-textshaper-title">
                 <span>{locale.textShapeRTitle || "TextShapeR"}</span>
+                <DetachButton part="shaper" />
               </div>
               <div className="preview-textshaper-pager">
                 {batchRun ? (
@@ -1497,6 +1503,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
                 </div>
               </div>
               <div className="preview-line-info-actions">
+                <DetachButton part="shaper" />
                 <FiArrowRightCircle size={16} className={context.state.keepSizeHeld ? "m-keep-size" : ""} onClick={insertStyledText} title={`${withShortcutHint(locale.insertStyledText, context.state.shortcut.apply)}\n${withShortcutHint(locale.shortcut_keepTextSizeDescr || "Hold to keep the selected text layer size", context.state.shortcut.keepTextSize)}`} />
               </div>
             </div>
@@ -1509,6 +1516,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
         )}
       </div>
       )}
+      </PanelPart>
     </React.Fragment>
   );
 });

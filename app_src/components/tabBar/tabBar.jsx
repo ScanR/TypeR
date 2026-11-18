@@ -1,6 +1,7 @@
 import "./tabBar.scss";
 
 import React from "react";
+import { DetachButton } from "../../panelParts";
 import { FiPlus, FiX, FiAlertTriangle } from "react-icons/fi";
 
 import { locale } from "../../utils";
@@ -182,6 +183,7 @@ const TabBar = React.memo(function TabBar() {
         <button type="button" className="tab-bar-add" title={locale.tabAdd || "New tab"} onClick={addTab}>
           <FiPlus size={12} />
         </button>
+        <DetachButton part="text" />
       </div>
       {closingTab && (
         <div className="settings-confirm-overlay" onClick={() => setClosingTab(null)}>

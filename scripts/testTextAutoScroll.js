@@ -43,7 +43,8 @@ const timers = new Map(), frames = [];
 let tick = 0, top = 0, writes = 0;
 const sheet = { set scrollTop(value) { top = value; writes++; } };
 const rows = { parentElement: sheet, querySelector: () => ({ offsetTop: 120 }) };
-const context = { document: { querySelector: () => rows },
+// The script may be shown in a window of its own: utils.js looks for it with queryPanel (panelParts.js)
+const context = { document: { querySelector: () => rows }, queryPanel: () => rows,
   setTimeout: fn => { timers.set(++tick, fn); return tick; }, clearTimeout: id => timers.delete(id), requestAnimationFrame: fn => frames.push(fn) };
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('const SCROLL_CONTEXT_LINES'), source.indexOf('const scrollToStyle')) + '\nthis.scrollToLine = scrollToLine;', context);

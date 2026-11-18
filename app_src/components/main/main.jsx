@@ -10,6 +10,7 @@ import PreviewBlock from "../previewBlock/previewBlock";
 import StylesBlock from "../stylesBlock/stylesBlock";
 import AppFooter from "../footer/footer";
 import PasteOnClick from "../../pasteOnClick";
+import { PanelPart, usePartHosts } from "../../panelParts";
 
 const minMiddleHeight = 100;
 const minBottomHeight = 70;
@@ -43,7 +44,17 @@ const ResizeableCont = React.memo(function ResizeableCont() {
   const bottomHeightRef = React.useRef(0);
   const appHeightRef = React.useRef(0);
 
-  const topHeight = visible.preview ? sizes.previewHeight : 0;
+  // A part shown in a window of its own (TypeR Studio, panelParts.js) leaves
+  // its place here; one asked for there shows even if hidden here
+  const hosts = usePartHosts();
+  const textShown = visible.text && !hosts.text;
+  const stylesShown = visible.styles && !hosts.styles;
+  const previewMounted = visible.preview || !!hosts.actions || !!hosts.shaper;
+  // The resizable block is TextShapeR's: without it, the buttons take their own height
+  const previewSized = visible.preview && !hosts.shaper;
+  const previewButtonsOnly = visible.preview && !!hosts.shaper && !hosts.actions;
+
+  const topHeight = previewSized ? sizes.previewHeight : 0;
   // When the styles block sits above the text block, dragging the divider
   // down must grow it instead of shrinking it
   const stylesBelowText = order.indexOf("styles") > order.indexOf("text");
@@ -90,9 +101,9 @@ const ResizeableCont = React.memo(function ResizeableCont() {
   };
 
   const setTopSize = (height) => {
-    if (!topBlock.current || !visible.preview) return;
+    if (!topBlock.current || !previewSized) return;
     const requestedHeight = height ?? sizes.previewHeight;
-    const bottomHeight = visible.styles && visible.text && bottomBlock.current
+    const bottomHeight = stylesShown && textShown && bottomBlock.current
       ? bottomBlock.current.offsetHeight
       : 0;
     const availableHeight = appHeightRef.current - bottomHeight - minMiddleHeight;
@@ -120,7 +131,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
 
   const setBottomSize = (height) => {
     if (!bottomBlock.current) return;
-    if (!visible.text) {
+    if (!textShown) {
       // Styles block takes the remaining space when the text block is hidden
       bottomBlock.current.style.height = "";
       return;
@@ -145,7 +156,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     return () => {
       window.removeEventListener("resize", setAppSize);
     };
-  }, [visible.preview, visible.text, visible.styles, sizes.previewHeight]);
+  }, [previewSized, textShown, stylesShown, sizes.previewHeight]);
 
   // Global interface scale (zoom keeps layout math in CSS pixels)
   React.useEffect(() => {
@@ -154,24 +165,30 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     window.dispatchEvent(new Event("resize"));
   }, [sizes.uiScale]);
 
-  const divider = visible.text ? (
+  const divider = textShown ? (
     <div className="middle-divider" onMouseDown={startBottomResize}>
       <div></div>
     </div>
   ) : null;
 
   const blocks = {
-    preview: visible.preview ? (
+    preview: previewMounted ? (
       <React.Fragment key="preview">
-        <div className="top-block preview-block" ref={topBlock} style={{ height: topHeight }}>
+        <div
+          className="top-block preview-block"
+          ref={topBlock}
+          style={previewSized ? { height: topHeight } : previewButtonsOnly ? undefined : { display: "none" }}
+        >
           <PreviewBlock />
         </div>
-        <div className="top-divider" onMouseDown={startTopResize}>
-          <div></div>
-        </div>
+        {previewSized && (
+          <div className="top-divider" onMouseDown={startTopResize}>
+            <div></div>
+          </div>
+        )}
       </React.Fragment>
     ) : null,
-    text: visible.text ? (
+    text: textShown ? (
       <React.Fragment key="text">
         {visible.tabBar !== false && <TabBar />}
         <div className="middle-block text-block">
@@ -179,10 +196,10 @@ const ResizeableCont = React.memo(function ResizeableCont() {
         </div>
       </React.Fragment>
     ) : null,
-    styles: visible.styles ? (
+    styles: stylesShown ? (
       <React.Fragment key="styles">
         {stylesBelowText && divider}
-        <div className={"bottom-block styles-block" + (visible.text ? "" : " m-grow")} ref={bottomBlock}>
+        <div className={"bottom-block styles-block" + (textShown ? "" : " m-grow")} ref={bottomBlock}>
           <StylesBlock />
         </div>
         {!stylesBelowText && divider}
@@ -210,6 +227,21 @@ const ResizeableCont = React.memo(function ResizeableCont() {
       <Modal />
       <PasteOnClick />
       {order.map((id) => blocks[id])}
+      {hosts.text && (
+        <PanelPart part="text">
+          {visible.tabBar !== false && <TabBar />}
+          <div className="middle-block text-block">
+            <TextBlock />
+          </div>
+        </PanelPart>
+      )}
+      {hosts.styles && (
+        <PanelPart part="styles">
+          <div className="bottom-block styles-block m-grow">
+            <StylesBlock />
+          </div>
+        </PanelPart>
+      )}
       <div className="footer-block hostBrdTopContrast">
         <AppFooter />
       </div>

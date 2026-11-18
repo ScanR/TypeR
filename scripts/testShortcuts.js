@@ -532,7 +532,8 @@ assert(
 
 {
   const focusStart = hotkeySource.indexOf("const isFormFieldActive");
-  const isFormFieldActive = new Function("document", `${hotkeySource.slice(focusStart, gateStart)}\nreturn isFormFieldActive;`);
+  // A part of the panel can be shown in a window of its own (panelParts.js): its document counts too
+  const isFormFieldActive = (doc, partDocs = []) => new Function("document", "panelDocuments", `${hotkeySource.slice(focusStart, gateStart)}\nreturn isFormFieldActive;`)(doc, () => [doc].concat(partDocs));
   const textarea = { tagName: "TEXTAREA", isContentEditable: false };
   const button = { tagName: "BUTTON", isContentEditable: false };
   assert.strictEqual(isFormFieldActive({ activeElement: textarea, hasFocus: () => true })(), true, "Typing in the panel blocks shortcuts");
@@ -543,6 +544,11 @@ assert(
     "A textarea left focused while Photoshop has the keyboard must not block shortcuts"
   );
   assert.strictEqual(isFormFieldActive({ activeElement: textarea })(), true, "Without hasFocus the field alone decides");
+  assert.strictEqual(
+    isFormFieldActive({ activeElement: button, hasFocus: () => false }, [{ activeElement: textarea, hasFocus: () => true }])(),
+    true,
+    "Typing in the script shown in a window of its own blocks shortcuts too"
+  );
 }
 
 // --- modifier-only chords ----------------------------------------------------

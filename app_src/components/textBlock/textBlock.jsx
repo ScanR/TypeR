@@ -30,10 +30,12 @@ const getTextAreaSelectionRects = (textArea) => {
   const end = textArea.selectionEnd;
   if (start === end) return [];
 
-  const computed = window.getComputedStyle(textArea);
+  // The script can be shown in a window of its own (panelParts.js)
+  const doc = textArea.ownerDocument || document;
+  const computed = (doc.defaultView || window).getComputedStyle(textArea);
   const mirrorParent = textArea.offsetParent || textArea.parentElement;
   if (!mirrorParent) return [];
-  const mirror = document.createElement("div");
+  const mirror = doc.createElement("div");
   mirror.setAttribute("aria-hidden", "true");
   mirror.style.position = "absolute";
   mirror.style.visibility = "hidden";
@@ -47,18 +49,18 @@ const getTextAreaSelectionRects = (textArea) => {
     mirror.style[property] = computed[property];
   });
 
-  mirror.appendChild(document.createTextNode(textArea.value.slice(0, start)));
-  const selected = document.createElement("span");
+  mirror.appendChild(doc.createTextNode(textArea.value.slice(0, start)));
+  const selected = doc.createElement("span");
   selected.textContent = textArea.value.slice(start, end);
   mirror.appendChild(selected);
-  mirror.appendChild(document.createTextNode(textArea.value.slice(end) || "\u200b"));
+  mirror.appendChild(doc.createTextNode(textArea.value.slice(end) || "\u200b"));
   mirrorParent.appendChild(mirror);
 
   let rects = [];
   try {
     // Photoshop's panel DOM (no WebView) has a Range without these: the
     // selected span's own box is the fallback
-    const range = typeof document.createRange === "function" ? document.createRange() : null;
+    const range = typeof doc.createRange === "function" ? doc.createRange() : null;
     if (range && typeof range.selectNodeContents === "function" && typeof range.getClientRects === "function") {
       range.selectNodeContents(selected);
       rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
