@@ -77,6 +77,7 @@ export {
   RiUserLine as FiUser,
   RiVideoLine as FiVideo,
   RiCloseLine as FiX,
+  RiCloseCircleLine as FiXCircle,
   RiFlashlightLine as FiZap,
   RiZoomInLine as FiZoomIn,
 } from "react-icons/ri";

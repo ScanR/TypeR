@@ -2,7 +2,7 @@ import "./tabBar.scss";
 
 import React from "react";
 import { DetachButton } from "../../panelParts";
-import { FiPlus, FiX, FiAlertTriangle } from "react-icons/fi";
+import { FiPlus, FiX, FiAlertTriangle, FiXCircle } from "react-icons/fi";
 
 import { locale } from "../../utils";
 import { useContext } from "../../context";
@@ -72,21 +72,77 @@ const TabBar = React.memo(function TabBar() {
     }
   };
 
-  const [closingTab, setClosingTab] = React.useState(null);
+  // What a confirmation is waiting for: { action, title, text, button }
+  const [closing, setClosing] = React.useState(null);
 
+  const hasContent = (tab) => Boolean((tab.text || "").trim() || (tab.images || []).length);
+
+  // A tab with a script asks first; empty ones just go
   const closeTab = (e, tab) => {
-    e.stopPropagation();
-    const hasContent = (tab.text || "").trim() || (tab.images || []).length;
-    if (hasContent) {
-      setClosingTab(tab);
+    if (e) e.stopPropagation();
+    const action = { type: "deleteTab", id: tab.id };
+    if (!hasContent(tab)) {
+      context.dispatch(action);
       return;
     }
-    context.dispatch({ type: "deleteTab", id: tab.id });
+    setClosing({
+      action,
+      title: (locale.tabCloseConfirmTitle || 'Close "{name}"?').replace("{name}", tab.name),
+      text: locale.tabCloseConfirm || "Its text and PSD sync will be lost.",
+      button: locale.tabClose || "Close tab",
+    });
   };
 
-  const confirmCloseTab = () => {
-    if (closingTab) context.dispatch({ type: "deleteTab", id: closingTab.id });
-    setClosingTab(null);
+  // Close Other Tabs (keep: a tab) or Close All Tabs (keep: null), asked once for all
+  const closeTabs = (keep) => {
+    const action = { type: "closeTabs", keepId: keep ? keep.id : null };
+    if (!tabs.some((tab) => tab !== keep && hasContent(tab))) {
+      context.dispatch(action);
+      return;
+    }
+    setClosing({
+      action,
+      title: keep ? locale.tabCloseOthersConfirmTitle || "Close the other tabs?" : locale.tabCloseAllConfirmTitle || "Close all tabs?",
+      text: locale.tabCloseAllConfirm || "Their text and PSD sync will be lost.",
+      button: keep ? locale.tabCloseOthers || "Close Other Tabs" : locale.tabCloseAll || "Close All Tabs",
+    });
+  };
+
+  const confirmClose = () => {
+    if (closing) context.dispatch(closing.action);
+    setClosing(null);
+  };
+
+  // Right-click: on a tab, or on the strip around them; { tab, x, y, doc }
+  const [menu, setMenu] = React.useState(null);
+  const closeMenu = React.useCallback(() => setMenu(null), []);
+  const openMenu = (e, tab) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ tab, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument });
+  };
+  React.useEffect(() => {
+    if (!menu) return undefined;
+    const closeOnEscape = (e) => {
+      if (e.key === "Escape") closeMenu();
+    };
+    // The script can be shown in a window of its own (panelParts.js)
+    const doc = menu.doc || document;
+    const view = doc.defaultView || window;
+    doc.addEventListener("mousedown", closeMenu);
+    doc.addEventListener("keydown", closeOnEscape);
+    view.addEventListener("blur", closeMenu);
+    view.addEventListener("resize", closeMenu);
+    return () => {
+      doc.removeEventListener("mousedown", closeMenu);
+      doc.removeEventListener("keydown", closeOnEscape);
+      view.removeEventListener("blur", closeMenu);
+      view.removeEventListener("resize", closeMenu);
+    };
+  }, [menu, closeMenu]);
+  const menuAction = (run) => () => {
+    setMenu(null);
+    run();
   };
 
   const [draggingId, setDraggingId] = React.useState(null);
@@ -136,7 +192,7 @@ const TabBar = React.memo(function TabBar() {
 
   return (
     <div className="tab-bar hostBgdDark">
-      <div className="tab-bar-list" onDragOver={dragOverTabs} onDragLeave={dragLeaveTabs} onDrop={dropTab}>
+      <div className="tab-bar-list" onDragOver={dragOverTabs} onDragLeave={dragLeaveTabs} onDrop={dropTab} onContextMenu={(e) => openMenu(e, null)}>
         {tabs.map((tab, index) => (
           <div
             key={tab.id}
@@ -153,8 +209,9 @@ const TabBar = React.memo(function TabBar() {
             onDragEnd={endTabDrag}
             onClick={() => selectTab(tab)}
             onDoubleClick={() => startRename(tab)}
+            onContextMenu={(e) => openMenu(e, tab)}
             // Long names are truncated in narrow tabs: the tooltip shows the full name above the hint.
-            title={[tab.name, locale.tabRenameHint || "Double-click to rename, drag to reorder"].filter(Boolean).join("\n")}
+            title={[tab.name, locale.tabRenameHint || "Double-click to rename, drag to reorder", locale.tabMenuHint || "Right-click to close the other tabs or all of them"].filter(Boolean).join("\n")}
           >
             {(tab.images || []).length ? (
               <span className="tab-bar-sync-dot" title={locale.tabSynced || "PSDs are synced to this tab"} />
@@ -173,7 +230,7 @@ const TabBar = React.memo(function TabBar() {
             ) : (
               <span className="tab-bar-name">{tab.name}</span>
             )}
-            {tabs.length > 1 && (
+            {(tabs.length > 1 || hasContent(tab)) && (
               <span className="tab-bar-close" title={locale.tabClose || "Close tab"} onClick={(e) => closeTab(e, tab)}>
                 <FiX size={11} />
               </span>
@@ -185,24 +242,53 @@ const TabBar = React.memo(function TabBar() {
         </button>
         <DetachButton part="text" />
       </div>
-      {closingTab && (
-        <div className="settings-confirm-overlay" onClick={() => setClosingTab(null)}>
+      {menu && (
+        <div
+          className="style-context-menu hostBgdLight hostBrdContrast"
+          role="menu"
+          style={{
+            left: Math.max(4, Math.min(menu.x, ((menu.doc && menu.doc.defaultView) || window).innerWidth - 196)),
+            top: Math.max(4, Math.min(menu.y, ((menu.doc && menu.doc.defaultView) || window).innerHeight - (menu.tab ? 112 : 46))),
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {menu.tab && (
+            <React.Fragment>
+              <button type="button" role="menuitem" onClick={menuAction(() => closeTab(null, menu.tab))}>
+                <FiX size={15} />
+                <span>{locale.tabClose || "Close tab"}</span>
+              </button>
+              <button type="button" role="menuitem" disabled={tabs.length < 2} onClick={menuAction(() => closeTabs(menu.tab))}>
+                <FiXCircle size={15} />
+                <span>{locale.tabCloseOthers || "Close Other Tabs"}</span>
+              </button>
+            </React.Fragment>
+          )}
+          <button type="button" role="menuitem" className="m-danger" onClick={menuAction(() => closeTabs(null))}>
+            <FiXCircle size={15} />
+            <span>{locale.tabCloseAll || "Close All Tabs"}</span>
+          </button>
+        </div>
+      )}
+      {closing && (
+        <div className="settings-confirm-overlay" onClick={() => setClosing(null)}>
           <div className="settings-confirm-dialog hostBgdLight" onClick={(e) => e.stopPropagation()}>
             <div className="settings-confirm-icon">
               <FiAlertTriangle size={26} />
             </div>
             <div className="settings-confirm-title">
-              {(locale.tabCloseConfirmTitle || 'Close "{name}"?').replace("{name}", closingTab.name)}
+              {closing.title}
             </div>
             <div className="settings-confirm-text">
-              {locale.tabCloseConfirm || "Its text and PSD sync will be lost."}
+              {closing.text}
             </div>
             <div className="settings-confirm-actions">
-              <button type="button" className="topcoat-button--large" onClick={() => setClosingTab(null)}>
+              <button type="button" className="topcoat-button--large" onClick={() => setClosing(null)}>
                 {locale.cancel || "Cancel"}
               </button>
-              <button type="button" className="topcoat-button--large--cta settings-confirm-danger" onClick={confirmCloseTab}>
-                {locale.tabClose || "Close tab"}
+              <button type="button" className="topcoat-button--large--cta settings-confirm-danger" onClick={confirmClose}>
+                {closing.button}
               </button>
             </div>
           </div>

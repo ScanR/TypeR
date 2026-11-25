@@ -1480,14 +1480,24 @@ const baseReducer = (state, action) => {
     }
 
     case "deleteTab": {
-      if (state.tabs.length <= 1) break;
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) break;
       const tabs = state.tabs.filter((tab) => tab.id !== action.id);
+      // The last tab closed leaves an empty one: there is always a script to write in
+      if (!tabs.length) tabs.push({ ...createTab(getNextDefaultTabName([], locale.tabDefaultName || "Tab")), autoName: true });
       newState.tabs = tabs;
       if (state.currentTabId === action.id) {
         loadTabIntoState(newState, tabs[Math.min(index, tabs.length - 1)]);
       }
+      break;
+    }
+
+    // Close Other Tabs keeps `keepId`; Close All Tabs leaves one empty tab
+    case "closeTabs": {
+      const kept = state.tabs.filter((tab) => tab.id === action.keepId);
+      const tabs = kept.length ? kept : [{ ...createTab(getNextDefaultTabName([], locale.tabDefaultName || "Tab")), autoName: true }];
+      newState.tabs = tabs;
+      if (tabs[0].id !== state.currentTabId) loadTabIntoState(newState, tabs[0]);
       break;
     }
   }
