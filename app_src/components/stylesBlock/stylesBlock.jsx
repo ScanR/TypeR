@@ -10,7 +10,7 @@ import { MdEdit, MdLock } from "react-icons/md";
 import { CiExport } from "react-icons/ci";
 
 import config from "../../config";
-import { locale, nativeAlert, nativeConfirm, getActiveLayerText, setActiveLayerText, rgbToHex, getStyleObject, getUserFonts, refreshUserFonts } from "../../utils";
+import { locale, nativeAlert, nativeConfirm, setActiveLayerText, rgbToHex, getStyleObject, getUserFonts, refreshUserFonts } from "../../utils";
 import { useContext } from "../../context";
 import ExportFolderDialog from "../modal/exportFolderDialog";
 import { buildFolderTree } from "../../folderUtils";
@@ -782,17 +782,14 @@ const StyleItem = React.memo(function StyleItem(props) {
     e.stopPropagation();
     const direction = props.direction;
     if (e.ctrlKey) {
-      getActiveLayerText((data) => {
-        const activeTextStyle = data?.textProps?.layerText?.textStyleRange?.[0]?.textStyle;
-        if (!activeTextStyle?.size) return;
-        const styleWithActiveSize = deepClone(props.style);
-        const nextTextStyle = styleWithActiveSize.textProps?.layerText?.textStyleRange?.[0]?.textStyle;
-        if (!nextTextStyle) return;
-        nextTextStyle.size = activeTextStyle.size;
-        styleWithActiveSize.autoSizeByPageWidth = false;
-        delete styleWithActiveSize.punctuationOnlyScale;
-        setActiveLayerText("", styleWithActiveSize, direction);
-      });
+      // The host keeps the size, as for a paste with "Keep selected layer size": it knows the
+      // size the layer shows and its unit. Copied here as a number, the size was read in the
+      // style's unit (points taken for pixels made the text four times smaller on a 300 ppi
+      // page) and was the one a layer scaled with Free Transform had before.
+      const styleWithActiveSize = deepClone(props.style);
+      styleWithActiveSize.autoSizeByPageWidth = false;
+      delete styleWithActiveSize.punctuationOnlyScale;
+      setActiveLayerText("", styleWithActiveSize, direction, undefined, { preserveActiveTextSize: true });
     } else {
       setActiveLayerText("", props.style, direction);
       dispatch({ type: "showFeatureTip", id: "applyStyleKeepSize" });
