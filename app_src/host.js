@@ -1017,8 +1017,11 @@ function _styleIsVertical(style) {
 function _activeTextIsVertical() {
   try {
     var textKey = _getCurrent(charID.Layer, charID.Text).getObjectValue(charID.Text);
+    var orientation = stringIDToTypeID("orientation");
     var shape = textKey.getList(stringIDToTypeID("textShape")).getObjectValue(0);
-    return typeIDToStringID(shape.getEnumerationValue(stringIDToTypeID("orientation"))) === "vertical";
+    // The shape says it; an older file may only say it on the text itself
+    var holder = shape.hasKey(orientation) ? shape : textKey;
+    return typeIDToStringID(holder.getEnumerationValue(orientation)) === "vertical";
   } catch (error) {
     return false;
   }
@@ -2772,6 +2775,9 @@ function _setActiveLayerText() {
     newTextParams.layerText.antiAlias = styleAntiAlias || oldTextParams.layerText.antiAlias || "antiAliasSmooth";
     if (retainedShape) {
       newTextParams.layerText.textShape = [retainedShape];
+      // The layer keeps the way it runs, whatever the style says: a style
+      // changes a text's look, not its orientation
+      if (retainedShape.orientation) newTextParams.layerText.orientation = retainedShape.orientation;
     }
     newTextParams.typeUnit = oldTextParams.typeUnit;
 
@@ -5824,8 +5830,11 @@ function _smartConvertToParagraph() {
   // the end of a line hang out of the frame, which moves that line by part of
   // the mark. That is no re-wrap: a line that wraps adds a line, and the
   // height changes.
-  var hanging = !!(enlarged && before && after && Math.abs(before.height - after.height) <= 1.5 &&
-    Math.abs(before.width - after.width) <= Math.max(1.5, size * 0.5));
+  // (A vertical text: its columns stack along the width, and the mark hangs
+  // below the frame.)
+  var stacked = !!(before && after) && Math.abs(vertical ? before.width - after.width : before.height - after.height);
+  var along = !!(before && after) && Math.abs(vertical ? before.height - after.height : before.width - after.width);
+  var hanging = !!(enlarged && before && after && stacked <= 1.5 && along <= Math.max(1.5, size * 0.5));
   // A failed fit must roll the smart commit back and use its classic
   // fallback, never leave clipped text or silently switch to point text.
   if (before && !hanging && (!after || Math.abs(before.width - after.width) > 1.5 || Math.abs(before.height - after.height) > 1.5)) {

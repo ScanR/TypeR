@@ -7,7 +7,7 @@
 // The payload is TypeR's own: { text, style: { textProps, stroke },
 // richTextRuns: [{ text, bold, italic, textStyle }], direction }.
 
-import { breaksAt, hasWideLetter, isWideLetter, charactersOf } from "./cjk";
+import { breaksAt, hasWideLetter, isSquareLetter, charactersOf } from "./cjk";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -188,6 +188,9 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
   // The breaks with nothing between the two lines (Chinese, Japanese): the
   // node that starts there
   const tight = {};
+  // The breaks at an ideographic space: as wide as the font's square
+  const wideGaps = {};
+  const unspaced = hasWideLetter(s);
   const map = variant.map;
   for (let i = 0; i < n; i++) {
     const index = map ? map[i] : i;
@@ -196,7 +199,8 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
     const ch = s.charAt(i);
     // Between two ideographs or kana a line breaks without a space, unless a
     // mark that cannot start or end a line stands there
-    if (i > 0 && starts[starts.length - 1] !== i && breaksAt(s, i)) {
+    // Not before the pause that ends the text: it stays with the words before it
+    if (unspaced && i > 0 && starts[starts.length - 1] !== i && !(terminal && i === terminal.at) && breaksAt(s, i, true)) {
       const before = map ? map[i - 1] : i - 1;
       if (!(styles[before] && styles[before].noBreak && styles[index] && styles[index].noBreak)) {
         ends.push(i);
@@ -207,19 +211,22 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
     if (ch === "\r" || ch === "\n") {
       ends.push(i);
       starts.push(i + 1);
-    } else if (ch === " " || ch === "\t") {
+    } else if (ch === " " || ch === "\t" || ch === "\u3000") {
       // Several spaces in a row are one break: the line ends before the first
       // and the next one starts after the last ("a  b" could not break at all)
       let last = i;
       let free = !locked;
-      while (last + 1 < n && (s.charAt(last + 1) === " " || s.charAt(last + 1) === "\t")) {
+      let wide = ch === "\u3000";
+      while (last + 1 < n && (s.charAt(last + 1) === " " || s.charAt(last + 1) === "\t" || s.charAt(last + 1) === "\u3000")) {
         last++;
+        if (s.charAt(last) === "\u3000") wide = true;
         const at = map ? map[last] : last;
         const after = map ? map[Math.min(n - 1, last + 1)] : last + 1;
         if (!(styles[at] && styles[at].noBreak && styles[after] && styles[after].noBreak)) free = true;
       }
       if (free) {
         ends.push(i);
+        if (wide) wideGaps[starts.length] = true;
         starts.push(last + 1);
       }
       i = last;
@@ -239,7 +246,10 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
       if (to < from || (to === from && !blank)) continue;
       const text = s.substring(from, to);
       if (/[\r\n]/.test(text)) break;
-      if ((!blank && !/\S/.test(text)) || /^\s|\s$/.test(text) || text.length > (maxLineChars || 180)) continue;
+      if ((!blank && !/\S/.test(text)) || /^\s|\s$/.test(text)) continue;
+      // Too long a line; a single piece stays whatever the short caps of a
+      // long text without spaces (a Latin word in it), or no line could hold it
+      if (text.length > (maxLineChars || 180) && !(maxLineChars < 64 && j === i)) continue;
       // A final pause stays with the preceding words (unless authored alone)
       if (to === n && /^(\.{2,}|…+|-)$/.test(text) && from > 0 && s.charAt(from - 1) !== "\r" && s.charAt(from - 1) !== "\n") continue;
       // In a hyphen variant the inserted hyphen must be the chosen break
@@ -257,6 +267,7 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
   variant.nodes = starts.length + 1;
   variant.edges = edges;
   variant.tight = tight;
+  variant.wideGaps = wideGaps;
   return edges;
 };
 
@@ -489,10 +500,14 @@ const hasTightBreaks = (graph) => {
   return false;
 };
 
+// Strokes too thin or too small to tell a font's square by
+const THIN_LETTERS = "\u4e00\u4e8c\u4e09\u4e28\u4e36\u4e3f\u4e59\u4e85\u3005\u3006\u3007\u3063\u3083\u3085\u3087\u3041\u3043\u3045\u3047\u3049\u30c3\u30e3\u30e5\u30e7\u30a1\u30a3\u30a5\u30a7\u30a9\u3078\u30d8\u304f\u3057\u3064\u30ce\u30cf\u30cb";
+
 // Font probes: "x" for the x-height and "x x" for the word space, per style.
-// A text that breaks between its characters also gets one of its own
-// ideographs or kana, alone and twice in a row, per style: what the font's
-// square advances by (wides: { style, one, two }).
+// A style that sets ideographs or kana of a text that breaks between its
+// characters also gets one of them, alone and twice in a row: what the font's
+// square advances by (wides: { style, one, two }). A style of Latin words
+// alone gets none: its font may have no such character.
 export const probesForGraph = (graph) => {
   const keys = {};
   const probes = [];
@@ -509,16 +524,22 @@ export const probesForGraph = (graph) => {
     lineSpec(space, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
     spaces.push(space);
     if (!tight) continue;
-    // The first such character set in this style, or a common one
-    let letter = "\u56fd";
+    // The first such character set in this style whose ink fills its square
+    // (not "一"), or the first one
+    let letter = "";
+    let any = "";
     const style = graph.styles._keys[i];
     const characters = charactersOf(graph.source);
     for (let c = 0, at = 0; c < characters.length; at += characters[c].length, c++) {
-      if (graph.styles._keys[at] === style && isWideLetter(characters[c])) {
+      if (graph.styles._keys[at] !== style || !isSquareLetter(characters[c])) continue;
+      if (!any) any = characters[c];
+      if (THIN_LETTERS.indexOf(characters[c]) < 0) {
         letter = characters[c];
         break;
       }
     }
+    letter = letter || any;
+    if (!letter) continue;
     const indices = (count) => {
       const out = [];
       for (let k = 0; k < count; k++) out.push(i);

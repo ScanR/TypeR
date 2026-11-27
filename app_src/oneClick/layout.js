@@ -12,7 +12,7 @@ import { compileGraph, composeText, probesForGraph } from "./textGraph";
 import { measureEdges } from "./measureSpec";
 import { solve, solverInternals } from "./solver";
 import { columnsInternals, columnTraits, wordStarts } from "./columns";
-import { isWide, isWideLetter, charactersOf } from "./cjk";
+import { isWide, isWideLetter, isSquareLetter, isCarried, charactersOf } from "./cjk";
 import { box, clipToSide, simplify } from "./geometry";
 
 export class NoPlacementError extends Error {
@@ -46,7 +46,7 @@ const squaresOf = (wides, cache) => {
 const plainSquares = (edge, graph) => {
   if (edge.blank || !edge.text) return false;
   const characters = charactersOf(edge.text);
-  for (let i = 0; i < characters.length; i++) if (!isWideLetter(characters[i])) return false;
+  for (let i = 0; i < characters.length; i++) if (!isSquareLetter(characters[i])) return false;
   const keys = graph.styles._keys;
   for (let i = 1; i < edge.indices.length; i++) if (keys[edge.indices[i]] !== keys[edge.indices[0]]) return false;
   return true;
@@ -59,9 +59,15 @@ const sideRoom = (edge, metric, graph, squares) => {
   const square = squares[graph.styles._keys[edge.indices[0]]];
   if (!square) return 0.04;
   const characters = charactersOf(edge.text);
-  for (let i = 0; i < characters.length; i++) if (!isWide(characters[i])) return 0.04;
+  let count = 0;
+  for (let i = 0; i < characters.length; i++) {
+    // A voicing mark is carried by its letter; half-width kana have no square
+    if (isCarried(characters[i])) continue;
+    if (!isWide(characters[i]) || (isWideLetter(characters[i]) && !isSquareLetter(characters[i]))) return 0.04;
+    count++;
+  }
   const ink = metric.right - metric.left - 2 * MEASURE_MARGIN;
-  return Math.max(0, (characters.length * square.advance - ink) / 2);
+  return Math.max(0, (count * square.advance - ink) / 2);
 };
 
 // Multi-word lines are first estimated from their words and a measured space.
@@ -83,6 +89,7 @@ const estimateLineMetrics = (graph, probes, spaces, cache, wides) => {
   for (let v = 0; v < graph.variants.length; v++) {
     const variant = graph.variants[v];
     const tight = variant.tight || {};
+    const wideGaps = variant.wideGaps || {};
     const singles = {};
     for (let i = 0; i < variant.edges.length; i++) {
       const edge = variant.edges[i];
@@ -120,6 +127,10 @@ const estimateLineMetrics = (graph, probes, spaces, cache, wides) => {
         if (!metric) throw new Error("Missing word measurement");
         let gap = n > edge.from ? space : 0;
         if (n > edge.from && tight[n] && previous === n - 1) gap = roomOf(previous) + roomOf(n) - 2 * MEASURE_MARGIN;
+        // An ideographic space: the square, and the room of the pieces around it
+        else if (n > edge.from && wideGaps[n] && previous === n - 1 && squares[graph.styles._keys[atomic.indices[0]]]) {
+          gap = squares[graph.styles._keys[atomic.indices[0]]].advance + roomOf(previous) + roomOf(n) - 2 * MEASURE_MARGIN;
+        }
         width += metric.right - metric.left + gap;
         top = Math.min(top, metric.top);
         bottom = Math.max(bottom, metric.bottom);
@@ -481,8 +492,8 @@ export const planText = async (plan, payload, context) => {
     // Native measurements outlive a pass: later sizes reuse them
     const known = new Map();
     // A text that breaks at every character has hundreds of candidate lines:
-    // never all measured, in either host
-    const lean = !!context.leanMeasure || graph.variants[0].edges.length > 600;
+    // never all measured, in either host. (A Latin text keeps the host's way.)
+    const lean = !!context.leanMeasure || (squared && graph.variants[0].edges.length > 600);
     const seed = () => {
       const seeded = new Map(cache);
       const guessed = {};

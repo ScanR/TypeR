@@ -7,7 +7,7 @@ const load = require("./helpers/loadAppModule")();
 const cjk = load("app_src/oneClick/cjk.js");
 const { prepareSmartPaste, isVerticalStyle, columnAnchor } = load("app_src/oneClick/smartPaste.js");
 const { metricFromBounds, lineParams, clearMetricCache } = load("app_src/oneClick/measureSpec.js");
-const { compileGraph, textGraphInternals } = load("app_src/oneClick/textGraph.js");
+const { compileGraph, probesForGraph, textGraphInternals } = load("app_src/oneClick/textGraph.js");
 const { turnedPlan } = load("app_src/oneClick/layout.js");
 const { columnsInternals, columnTraits, wordStarts } = load("app_src/oneClick/columns.js");
 
@@ -42,6 +42,20 @@ const cut = (text) => {
   ["Oui！？Non", "Oui！？Non"],
   ["A・B「quote」", "A・B「quote」"],
   ["Hello world, again", "Hello world, again"],
+  ["Oui！「Non」Wait…「what」", "Oui！「Non」Wait…「what」"],
+  // Full-width digits and letters are a number, a word: never cut
+  ["１２３你好ＡＢＣ", "１２３|你|好|ＡＢＣ"],
+  // No line starts on a hyphen or a slash, none breaks inside straight quotes
+  ["中国-日本", "中|国-|日|本"],
+  ["你好/OK", "你|好/OK"],
+  ["\"你好\"", "\"你|好\""],
+  // Curly quotes go by the words they hold; a full-width stop is the sentence's own
+  ["OK“你好”OK", "OK|“你|好”|OK"],
+  ["好“Hello”好", "好|“Hello”|好"],
+  ["选A，B，C三个", "选|A，|B，|C|三|个"],
+  ["（OK）123好", "（OK）|123|好"],
+  // The ideographic space is a space
+  ["你好　世界", "你|好　世|界"],
 ].forEach(([text, wanted]) => assert.strictEqual(cut(text), wanted, text));
 assert.strictEqual(cjk.hasWideLetter("Hello ～"), false);
 assert.strictEqual(cjk.hasWideLetter("Hello 世界"), true);
@@ -78,6 +92,24 @@ const linesOf = (graph) => graph.variants[0].edges.map((edge) => edge.text);
   assert.strictEqual(new Set(keys).size, 3);
   assert.strictEqual(top.data.style.textProps.layerText.orientation, "vertical");
   assert.ok(textGraphInternals.lineEdges);
+  // The pause that ends a text stays with the words before it, as a piece
+  // the layout measures (it used to count for a space)
+  assert.deepStrictEqual(linesOf(graphOf("你好……")), ["你", "你好……", "好……"]);
+  // A line ends before an ideographic space and the next starts after it
+  assert.deepStrictEqual(linesOf(graphOf("你好　世界")), ["你", "你好", "你好　世", "你好　世界", "好", "好　世", "好　世界", "世", "世界", "界"]);
+  assert.strictEqual(Object.keys(graphOf("你好　世界").variants[0].wideGaps).length, 1);
+  // Full-width marks in a Latin text: the lines of a Latin text
+  assert.deepStrictEqual(linesOf(graphOf("Oui！「Non」 ok")), ["Oui！「Non」", "Oui！「Non」 ok", "ok"]);
+  // The square is told by an ideograph that fills it, and only for a style
+  // that sets some: "一" is a stroke, a Latin name has a style of its own
+  const probed = probesForGraph(graphOf("一切都好，Tokyo也好"));
+  assert.deepStrictEqual(probed.wides.map((wide) => wide.one.text), ["切"]);
+  assert.strictEqual(probesForGraph(graphOf("one two")).wides.length, 0);
+  // A Latin word in a very long text without spaces keeps a line of its own,
+  // whatever the cap on the length of the lines
+  const worded = graphOf("这是一段很长很长的对白，用来测试当文字特别多的时候排版引擎会不会超时。".repeat(8) + "extraordinarily" + "所以我们需要写得足够长才行。".repeat(4));
+  assert.ok(worded.variants[0].edges.some((edge) => edge.text === "extraordinarily"), "the long word is a line");
+  assert.ok(worded.variants[0].edges.length <= 2400);
 }
 
 /* ------------------------------ measurement ------------------------------ */
@@ -200,7 +232,8 @@ const NO_START = "、。，．：；？！…」』）";
   // A horizontal style where new text is vertical (TypeR Studio's Type tool)
   const tool = await paste(ZH, [800, 1200, 110, 150], styleOf(30, "horizontal"), { vertical: true });
   assert.strictEqual(tool.orientation, "vertical");
-  assert.strictEqual(tool.alignment, "center");
+  // Centred for horizontal lines: its columns are set from the top
+  assert.strictEqual(tool.alignment, "left");
 
   // A wide bubble takes more, shorter columns than a tall one
   const wide = await paste(ZH, [800, 1200, 220, 90], styleOf(30, "vertical", "left"));

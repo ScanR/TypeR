@@ -14,7 +14,7 @@
 import { solverInternals } from "./solver";
 
 // A column that ends on one of these ends where the sentence pauses
-var PAUSE = /[、。，．！？；：…‥—」』）】》〉,.!?;:]$/;
+var PAUSE = /[、。，．！？；：…‥—」』）】》〉”’,.!?;:]$/;
 
 // Where the words of a text start, when the host can tell (a recent browser:
 // not the oldest Legacy panels): { index: true }, or null
@@ -94,7 +94,8 @@ function score(candidate, selection, opts, poly) {
     8 * leftover(widthOf(last), peak, lines.length === 1) +
     Math.min(18, 300 * Math.max(0, block.loss - 0.02)) +
     block.comfort +
-    (block.matched ? 0 : 1000) +
+    // A single column is no block to hold against the bubble's proportions
+    (block.matched || lines.length === 1 ? 0 : 1000) +
     (candidate.variant.insertion ? 6 : 0);
   return candidate;
 }
@@ -147,8 +148,10 @@ function search(variant, poly, selection, opts) {
     i;
   if (!(size > 0) || size < opts.min - 0.001) return null;
   for (i = 0; i < nodes; i++) byNode.push([]);
+  // The lengths a column may have at most: the widths of the lines, the
+  // longest of each twentieth of the size
   var caps = [],
-    capSeen = {};
+    capAt = {};
   for (i = 0; i < edges.length; i++) {
     var edge = edges[i],
       w = widthOf(edge);
@@ -157,10 +160,10 @@ function search(variant, poly, selection, opts) {
     if (w > along) continue;
     byNode[edge.from].push(edge);
     var capKey = Math.round(w * 20);
-    if (!capSeen[capKey]) {
-      capSeen[capKey] = true;
+    if (capAt[capKey] === undefined) {
+      capAt[capKey] = caps.length;
       caps.push(w);
-    }
+    } else if (w > caps[capAt[capKey]]) caps[capAt[capKey]] = w;
   }
   caps.sort(function (a, b) {
     return a - b;
@@ -170,52 +173,52 @@ function search(variant, poly, selection, opts) {
       opts.exhausted = true;
       break;
     }
-    var cap = caps[ci] + 0.025,
-      reached = cap - 0.05;
-    // cost[r][node]: the least raggedness of r columns that reach node, each
-    // no longer than cap; full[r][node]: whether one of them is as long as it
+    var cap = caps[ci] + 0.000001,
+      reached = caps[ci] - 0.05;
+    // cost[r][node * 2 + full]: the least raggedness of r columns that reach
+    // node, each no longer than cap, with (full 1) or without one as long as
+    // the cap. Only layouts with one are kept: the others belong to a shorter
+    // cap. The two are told apart all along, or a cheaper layout without a
+    // full column would hide the one with it.
     var cost = [[]],
-      from = [[]],
-      full = [[]];
-    for (i = 0; i < nodes; i++) cost[0][i] = Infinity;
+      from = [[]];
+    for (i = 0; i < nodes * 2; i++) cost[0][i] = Infinity;
     cost[0][0] = 0;
-    full[0][0] = false;
     for (var r = 1; r <= maxRows; r++) {
       cost[r] = [];
       from[r] = [];
-      full[r] = [];
-      for (i = 0; i < nodes; i++) cost[r][i] = Infinity;
+      for (i = 0; i < nodes * 2; i++) cost[r][i] = Infinity;
       var any = false;
       for (var node = 0; node < end; node++) {
-        var before = cost[r - 1][node];
-        if (before === Infinity) continue;
         var choices = byNode[node];
-        for (var j = 0; j < choices.length; j++) {
-          var e = choices[j],
-            ew = widthOf(e);
-          if (ew > cap) continue;
-          var last = e.to === end,
-            short = last ? 0 : (cap - ew) / cap,
-            total = before + short * short + (last ? leftover(ew, cap, r === 1) * 0.1 : (e.split ? SPLIT_COST : 0) - (e.pause ? PAUSE_GAIN : 0)),
-            isFull = full[r - 1][node] || ew >= reached;
-          // Among equal costs, the breaks that have a column of the full length
-          if (total < cost[r][e.to] - 1e-9 || (Math.abs(total - cost[r][e.to]) <= 1e-9 && isFull && !full[r][e.to])) {
-            cost[r][e.to] = total;
-            from[r][e.to] = e;
-            full[r][e.to] = isFull;
-            any = true;
+        for (var had = 0; had < 2; had++) {
+          var before = cost[r - 1][node * 2 + had];
+          if (before === Infinity) continue;
+          for (var j = 0; j < choices.length; j++) {
+            var e = choices[j],
+              ew = widthOf(e);
+            if (ew > cap) continue;
+            var last = e.to === end,
+              short = last ? 0 : (cap - ew) / cap,
+              total = before + short * short + (last ? leftover(ew, cap, r === 1) * 0.1 : (e.split ? SPLIT_COST : 0) - (e.pause ? PAUSE_GAIN : 0)),
+              slot = e.to * 2 + (had || ew >= reached ? 1 : 0);
+            if (total < cost[r][slot]) {
+              cost[r][slot] = total;
+              from[r][slot] = { edge: e, had: had };
+              any = true;
+            }
           }
         }
       }
       if (!any) break;
-      if (cost[r][end] === Infinity || !full[r][end]) continue;
+      if (cost[r][end * 2 + 1] === Infinity) continue;
       var chosen = [],
-        at = end,
+        at = end * 2 + 1,
         signature = "";
       for (var back = r; back >= 1; back--) {
         var step = from[back][at];
-        chosen.unshift(step);
-        at = step.from;
+        chosen.unshift(step.edge);
+        at = step.edge.from * 2 + step.had;
       }
       for (i = 0; i < chosen.length; i++) signature += chosen[i].from + ">" + chosen[i].to + ",";
       if (seen[signature]) continue;
@@ -249,6 +252,7 @@ function solve(batch) {
       opts = Object.assign({}, model.opts);
     opts.deadline = Date.now() + 2500;
     var plain = search(model.variants[0], model.poly, model.selection, opts),
+      plainExhausted = !!opts.exhausted,
       alternatives = [];
     for (var i = 1; i < model.variants.length; i++) {
       opts.deadline = Date.now() + 750;
@@ -272,7 +276,7 @@ function solve(batch) {
         };
       };
     })(model.variants);
-    plans.push({ plain: pack(plain), plainExhausted: !!opts.exhausted, alternatives: alternatives.slice(0, 4).map(pack) });
+    plans.push({ plain: pack(plain), plainExhausted: plainExhausted, alternatives: alternatives.slice(0, 4).map(pack) });
   }
   return { id: batch.id, plans: plans, searchMs: Date.now() - began };
 }

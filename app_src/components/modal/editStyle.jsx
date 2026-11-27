@@ -132,6 +132,11 @@ const EditStyleModal = React.memo(function EditStyleModal() {
   const changeOrientation = (e) => {
     const newProps = deepClone(textProps);
     newProps.layerText.orientation = e.target.value === "vertical" ? "vertical" : "horizontal";
+    // Columns are set from the top, as Chinese and Japanese pages set them:
+    // a style made vertical leaves the centring of horizontal lines (the
+    // alignment buttons below still centre its columns)
+    const paragraph = newProps.layerText.paragraphStyleRange?.[0]?.paragraphStyle;
+    if (paragraph && e.target.value === "vertical" && paragraph.alignment === "center") paragraph.alignment = "left";
     setTextProps(newProps);
     setEdited(true);
   };
