@@ -1005,22 +1005,41 @@ function _selectionBoundsKey(bounds) {
   return bounds.xMid + "_" + bounds.yMid + "_" + bounds.width + "_" + bounds.height;
 }
 
-function _calculateSelectionDimensions(selection, padding) {
+// A vertical text (Chinese, Japanese) runs down its columns and the columns
+// follow each other from right to left: its lines wrap at the frame's height
+// and stack along its width. The frame functions below take the two the way
+// the text reads them, "width" the side the lines wrap at and "height" the
+// side they stack along, and _setTextBoxSize turns them for a vertical layer.
+function _styleIsVertical(style) {
+  return !!(style && style.textProps && style.textProps.layerText && style.textProps.layerText.orientation === "vertical");
+}
+
+function _activeTextIsVertical() {
+  try {
+    var textKey = _getCurrent(charID.Layer, charID.Text).getObjectValue(charID.Text);
+    var shape = textKey.getList(stringIDToTypeID("textShape")).getObjectValue(0);
+    return typeIDToStringID(shape.getEnumerationValue(stringIDToTypeID("orientation"))) === "vertical";
+  } catch (error) {
+    return false;
+  }
+}
+
+function _calculateSelectionDimensions(selection, padding, vertical) {
   if (!selection) return { width: 0, height: 0 };
-  var width = selection.width * _DEFAULT_SELECTION_SCALE;
+  var width = (vertical ? selection.height : selection.width) * _DEFAULT_SELECTION_SCALE;
   if (padding > 0) {
     width = Math.max(width - padding * 2, _MIN_TEXTBOX_WIDTH);
   }
   return {
     width: width,
-    height: selection.height,
+    height: vertical ? selection.width : selection.height,
   };
 }
 
 function _resizeTextBoxToContent(width, currentBounds) {
   var textParams = jamText.getLayerText();
   var textSize = textParams.layerText.textStyleRange[0].textStyle.size;
-  _setTextBoxSize(width, currentBounds.height + textSize + 2);
+  _setTextBoxSize(width, (_activeTextIsVertical() ? currentBounds.width : currentBounds.height) + textSize + 2);
 }
 
 function _positionLayerWithinSelection(selection, bounds) {
@@ -1888,16 +1907,17 @@ function _withoutLettering(fn) {
 // has no visible pixels to centre.
 function _placeLayerInRect(rect, resize, padding) {
   if (resize && !_textLayerIsPointText()) {
-    var width = _calculateSelectionDimensions(rect, padding).width;
+    var vertical = _activeTextIsVertical();
+    var width = _calculateSelectionDimensions(rect, padding, vertical).width;
     // Laid out in a frame taller than the bubble so no line is hidden, then
     // the frame hugs the text: box text sits at the top of its frame, so a
     // frame taller than the text would stick out of the bubble
-    _setTextBoxSize(width, rect.height * 3);
+    _setTextBoxSize(width, (vertical ? rect.width : rect.height) * 3);
     var measured = _currentLayerBox();
     if (measured) {
       var size = _currentDisplayedTextPixels();
       if (!(size > 0)) size = 20;
-      _setTextBoxSize(width, measured.height + size + 2);
+      _setTextBoxSize(width, (vertical ? measured.width : measured.height) + size + 2);
     }
   }
   var current = _currentLayerBox();
@@ -2472,15 +2492,19 @@ function _createAndSetLayerText(data, width, height) {
     } catch (error) {}
     style.textProps.layerText.textStyleRange[0].textStyle.size = _hostState.fallbackTextSize;
   }
+  // A style taken from a vertical text makes vertical text: its lines wrap at
+  // the frame's height
+  var vertical = _styleIsVertical(style);
+  style.textProps.layerText.orientation = vertical ? "vertical" : "horizontal";
   style.textProps.layerText.textShape = [
     {
       textType: "box",
-      orientation: "horizontal",
+      orientation: vertical ? "vertical" : "horizontal",
       bounds: {
         top: 0,
         left: 0,
-        right: _convertPixelToPoint(width),
-        bottom: _convertPixelToPoint(height),
+        right: _convertPixelToPoint(vertical ? height : width),
+        bottom: _convertPixelToPoint(vertical ? width : height),
       },
     },
   ];
@@ -2519,15 +2543,18 @@ function _createAndSetLayerText(data, width, height) {
 }
 
 function _setTextBoxSize(width, height) {
+  // The layer keeps the way it runs: a frame set horizontal would lay a
+  // vertical text on its side
+  var vertical = _activeTextIsVertical();
   var box = [
     {
       textType: "box",
-      orientation: "horizontal",
+      orientation: vertical ? "vertical" : "horizontal",
       bounds: {
         top: 0,
         left: 0,
-        right: _convertPixelToPoint(width),
-        bottom: _convertPixelToPoint(height),
+        right: _convertPixelToPoint(vertical ? height : width),
+        bottom: _convertPixelToPoint(vertical ? width : height),
       },
     },
   ];
@@ -2990,7 +3017,7 @@ function _createTextLayerInSelection() {
     state.result = selection.error;
     return;
   }
-  var dimensions = _punctuationOnlyBoxDimensions(_calculateSelectionDimensions(selection, state.padding), state.data);
+  var dimensions = _punctuationOnlyBoxDimensions(_calculateSelectionDimensions(selection, state.padding, _styleIsVertical(state.data.style)), state.data);
   _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
   var bounds = _getCurrentTextLayerBounds();
   if (state.point) {
@@ -3042,7 +3069,7 @@ function _alignCurrentTextLayerToSelection() {
   var bounds = _getCurrentTextLayerBounds();
 
   if (state.resize && !wasPoint) {
-    var dimensions = _calculateSelectionDimensions(selection, state.padding);
+    var dimensions = _calculateSelectionDimensions(selection, state.padding, _activeTextIsVertical());
     _setTextBoxSize(dimensions.width, dimensions.height);
     var textBounds = _getCurrentTextLayerBounds();
     _resizeTextBoxToContent(dimensions.width, textBounds);
@@ -5009,7 +5036,7 @@ function _createTextLayersInStoredSelections() {
 
       if (!text) continue;
 
-      var dimensions = _calculateSelectionDimensions(selection, state.padding);
+      var dimensions = _calculateSelectionDimensions(selection, state.padding, _styleIsVertical(style));
       if (!dimensions || isNaN(dimensions.width) || isNaN(dimensions.height) || dimensions.width <= 0 || dimensions.height <= 0) {
         state.result = "invalidSelection";
         return;
@@ -5778,10 +5805,12 @@ function _smartConvertToParagraph() {
   var after = _currentLayerBox();
   var enlarged = false;
   if (before && after) {
-    var width = before.width + size * 2;
+    // The side the lines wrap at grows: the height of a vertical text
+    var vertical = _activeTextIsVertical();
+    var width = (vertical ? before.height : before.width) + size * 2;
     for (var attempt = 0; attempt < 3 &&
         (Math.abs(before.width - after.width) > 1.5 || Math.abs(before.height - after.height) > 1.5); attempt++) {
-      _setTextBoxSize(width, before.height + size * 2);
+      _setTextBoxSize(width, (vertical ? before.width : before.height) + size * 2);
       after = _currentLayerBox();
       if (!after) break;
       enlarged = true;

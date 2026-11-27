@@ -7,6 +7,7 @@
 // The payload is TypeR's own: { text, style: { textProps, stroke },
 // richTextRuns: [{ text, bold, italic, textStyle }], direction }.
 
+import { breaksAt, hasWideLetter, isWideLetter, charactersOf } from "./cjk";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -184,12 +185,25 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
   const n = terminal ? terminal.end : s.length;
   const starts = [0];
   const ends = [];
+  // The breaks with nothing between the two lines (Chinese, Japanese): the
+  // node that starts there
+  const tight = {};
   const map = variant.map;
   for (let i = 0; i < n; i++) {
     const index = map ? map[i] : i;
     const next = map ? map[Math.min(n - 1, i + 1)] : i + 1;
     const locked = styles[index] && styles[index].noBreak && styles[next] && styles[next].noBreak;
     const ch = s.charAt(i);
+    // Between two ideographs or kana a line breaks without a space, unless a
+    // mark that cannot start or end a line stands there
+    if (i > 0 && starts[starts.length - 1] !== i && breaksAt(s, i)) {
+      const before = map ? map[i - 1] : i - 1;
+      if (!(styles[before] && styles[before].noBreak && styles[index] && styles[index].noBreak)) {
+        ends.push(i);
+        tight[starts.length] = true;
+        starts.push(i);
+      }
+    }
     if (ch === "\r" || ch === "\n") {
       ends.push(i);
       starts.push(i + 1);
@@ -242,6 +256,7 @@ const lineEdges = (variant, styles, maxLineChars, countOnly, limit) => {
   if (countOnly) return count;
   variant.nodes = starts.length + 1;
   variant.edges = edges;
+  variant.tight = tight;
   return edges;
 };
 
@@ -379,7 +394,14 @@ export const compileGraph = (input, options) => {
   data.text = source;
   if (!/\S/.test(source) || source.length > 1500) throw new Error("Unsupported text length");
   const styles = canonicalMap.map((i) => originalStyles[i]);
-  styles._measurementLayerKey = measurementLayerKey(data.style.textProps.layerText);
+  // A vertical text is measured and set vertical, its columns from the top
+  // ("start") or around their middle
+  const vertical = !!options.vertical;
+  const anchor = vertical && options.anchor === "start" ? "start" : "centre";
+  const shapeLayer = data.style.textProps.layerText;
+  if (vertical) shapeLayer.orientation = "vertical";
+  else if (shapeLayer.orientation === "vertical") shapeLayer.orientation = "horizontal";
+  styles._measurementLayerKey = measurementLayerKey(shapeLayer) + (anchor === "start" ? "|start" : "");
   // Protected words get a no-break copy of their style
   const locks = protectedCharacters(source, styles, data);
   const original = [];
@@ -419,7 +441,9 @@ export const compileGraph = (input, options) => {
   let variants = textVariants(source, styles, data, options.maxHyphenVariants);
   let edgeCount = 0;
   let overflow = false;
-  if ((source.match(/\S+/g) || []).length >= 40) {
+  // A text without spaces between its words breaks at every character
+  const unspaced = source.length >= 40 && hasWideLetter(source);
+  if (unspaced || (source.match(/\S+/g) || []).length >= 40) {
     for (let i = 0; i < variants.length; i++) {
       edgeCount += lineEdges(variants[i], styles, 180, true, 2400 - edgeCount);
       if (edgeCount > 2400) { overflow = true; break; }
@@ -435,6 +459,12 @@ export const compileGraph = (input, options) => {
   if (overflow && edgeCount > 2300) {
     variants = [variants[0]];
     lists = [lineEdges(variants[0], styles, 64)];
+    // Still too many: a long text in Chinese or Japanese, where no line of a
+    // bubble is that long. Shorter lines, down to eight characters.
+    const caps = [48, 36, 28, 22, 18, 14, 12, 10, 8];
+    for (let i = 0; unspaced && lists[0].length > 2300 && i < caps.length; i++) {
+      if (lineEdges(variants[0], styles, caps[i], true, 2300) <= 2300 || i === caps.length - 1) lists = [lineEdges(variants[0], styles, caps[i])];
+    }
   }
   let total = 0;
   for (let i = 0; i < variants.length; i++) {
@@ -445,18 +475,30 @@ export const compileGraph = (input, options) => {
       total++;
     }
   }
-  const graph = { data, source, originalSource, canonicalMap, styles, baseSize, paragraph, variants, stroke, dpi };
+  const graph = { data, source, originalSource, canonicalMap, styles, baseSize, paragraph, variants, stroke, dpi, vertical, anchor };
   if (total + probesForGraph(graph).probes.length > 2400) {
     throw new Error("Too many layout candidates; shorten the translation or add line breaks.");
   }
   return graph;
 };
 
-// Font probes: "x" for the x-height and "x x" for the word space, per style
+// Whether some lines of the text break with nothing between them
+const hasTightBreaks = (graph) => {
+  const tight = graph.variants[0].tight;
+  for (const node in tight) if (Object.prototype.hasOwnProperty.call(tight, node)) return true;
+  return false;
+};
+
+// Font probes: "x" for the x-height and "x x" for the word space, per style.
+// A text that breaks between its characters also gets one of its own
+// ideographs or kana, alone and twice in a row, per style: what the font's
+// square advances by (wides: { style, one, two }).
 export const probesForGraph = (graph) => {
   const keys = {};
   const probes = [];
   const spaces = [];
+  const wides = [];
+  const tight = hasTightBreaks(graph);
   for (let i = 0; i < graph.styles.length; i++) {
     const probe = { text: "x", indices: [i] };
     lineSpec(probe, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
@@ -466,8 +508,29 @@ export const probesForGraph = (graph) => {
     const space = { text: "x x", indices: [i, i, i] };
     lineSpec(space, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
     spaces.push(space);
+    if (!tight) continue;
+    // The first such character set in this style, or a common one
+    let letter = "\u56fd";
+    const style = graph.styles._keys[i];
+    const characters = charactersOf(graph.source);
+    for (let c = 0, at = 0; c < characters.length; at += characters[c].length, c++) {
+      if (graph.styles._keys[at] === style && isWideLetter(characters[c])) {
+        letter = characters[c];
+        break;
+      }
+    }
+    const indices = (count) => {
+      const out = [];
+      for (let k = 0; k < count; k++) out.push(i);
+      return out;
+    };
+    const one = { text: letter, indices: indices(letter.length) };
+    const two = { text: letter + letter, indices: indices(letter.length * 2) };
+    lineSpec(one, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
+    lineSpec(two, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
+    wides.push({ style, one, two });
   }
-  return { probes, spaces };
+  return { probes, spaces, wides };
 };
 
 // The chosen lines as Photoshop text parameters: point text, centred on the
@@ -532,7 +595,8 @@ export const composeText = (graph, choice, page) => {
     }
   }
   const p = clone(lt.paragraphStyleRange[0].paragraphStyle);
-  p.alignment = "center";
+  // The columns of a vertical text set from the top are aligned on it
+  p.alignment = graph.vertical && graph.anchor === "start" ? "left" : "center";
   p.hyphenate = false;
   p.spaceBefore = 0;
   p.spaceAfter = 0;
@@ -543,11 +607,22 @@ export const composeText = (graph, choice, page) => {
   lt.textStyleRange = ranges;
   lt.kerningRange = kerning;
   lt.paragraphStyleRange = [{ from: 0, to: text.length, paragraphStyle: p }];
-  lt.textShape = [{ textType: "point", orientation: "horizontal" }];
-  lt.textClickPoint = {
-    horizontal: (choice.axis / page.width) * 100,
-    vertical: (choice.lines[0].baseline / page.height) * 100,
-  };
+  if (graph.vertical) {
+    // Laid out a quarter turn back (see turnedPlan in layout.js): the axis
+    // runs down the page and the first line is the column on the right
+    lt.orientation = "vertical";
+    lt.textShape = [{ textType: "point", orientation: "vertical" }];
+    lt.textClickPoint = {
+      horizontal: ((page.width - choice.lines[0].baseline) / page.width) * 100,
+      vertical: (choice.axis / page.height) * 100,
+    };
+  } else {
+    lt.textShape = [{ textType: "point", orientation: "horizontal" }];
+    lt.textClickPoint = {
+      horizontal: (choice.axis / page.width) * 100,
+      vertical: (choice.lines[0].baseline / page.height) * 100,
+    };
+  }
   setDirection(params, graph.data.direction, text.length);
   return { params, renderedText: text, sourceMap: map };
 };

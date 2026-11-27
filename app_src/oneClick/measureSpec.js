@@ -22,9 +22,11 @@ const scaleStyle = (source, scale) => {
   return style;
 };
 
-const centredParagraph = (layerText, length) => {
+// shape = { vertical, anchor }: a vertical text is measured vertical, its line
+// centred on the point or starting at it ("start": columns set from the top)
+const centredParagraph = (layerText, length, shape) => {
   const paragraph = clone(layerText.paragraphStyleRange[0].paragraphStyle);
-  paragraph.alignment = "center";
+  paragraph.alignment = shape && shape.vertical && shape.anchor === "start" ? "left" : "center";
   paragraph.hyphenate = false;
   paragraph.spaceBefore = 0;
   paragraph.spaceAfter = 0;
@@ -47,7 +49,13 @@ export const atlasCompatible = (edge, baseSize, dpi) => {
 };
 
 // Point text parameters for one line at 64 px (the base size scaled)
-export const lineParams = (edge, textProps, baseSize, dpi) => {
+const pointShape = (lt, shape) => {
+  const orientation = shape && shape.vertical ? "vertical" : "horizontal";
+  if (shape && shape.vertical) lt.orientation = orientation;
+  lt.textShape = [{ textType: "point", orientation }];
+};
+
+export const lineParams = (edge, textProps, baseSize, dpi, shape) => {
   const params = clone(textProps);
   const lt = params.layerText;
   const scale = (MEASURE_SIZE * 72) / dpi / baseSize;
@@ -61,8 +69,8 @@ export const lineParams = (edge, textProps, baseSize, dpi) => {
   lt.textStyleRange = ranges;
   lt.kerningRange = clone(edge.spec.kerning);
   lt.textClickPoint = { horizontal: 50, vertical: 50 };
-  lt.textShape = [{ textType: "point", orientation: "horizontal" }];
-  lt.paragraphStyleRange = centredParagraph(lt, edge.text.length + 1);
+  pointShape(lt, shape);
+  lt.paragraphStyleRange = centredParagraph(lt, edge.text.length + 1, shape);
   delete lt.bounds;
   delete lt.boundingBox;
   return params;
@@ -110,13 +118,24 @@ export const atlasParams = (batch, textProps, baseSize, dpi) => {
 };
 
 // Rendered bounds of a 64 px line -> metric relative to the centred
-// baseline, per pixel of base size (one pixel of margin on each side)
-export const metricFromBounds = (bounds, page) => {
+// baseline, per pixel of base size (one pixel of margin on each side).
+// A vertical line is read a quarter turn back, as a horizontal one: it runs
+// from its top (left) to its bottom (right), and the column's right side is
+// its top (see turnedPlan in layout.js).
+export const metricFromBounds = (bounds, page, vertical) => {
   if (!bounds || !(bounds.right > bounds.left && bounds.bottom > bounds.top)) {
     throw new Error("The selected font did not render a measurable line.");
   }
   const x = page.width / 2;
   const y = page.height / 2;
+  if (vertical) {
+    return {
+      left: (bounds.top - y - 1) / MEASURE_SIZE,
+      right: (bounds.bottom - y + 1) / MEASURE_SIZE,
+      top: (x - bounds.right - 1) / MEASURE_SIZE,
+      bottom: (x - bounds.left + 1) / MEASURE_SIZE,
+    };
+  }
   return {
     left: (bounds.left - x - 1) / MEASURE_SIZE,
     right: (bounds.right - x + 1) / MEASURE_SIZE,
@@ -240,7 +259,12 @@ export const measureEdges = async (edges, context, nativeMeasure, cache) => {
     }
   }
   if (!pending.length) return { cache: out, cacheHits, measured: 0 };
-  const { textProps, baseSize, dpi, page, useAtlas } = context;
+  const { textProps, baseSize, dpi, page } = context;
+  const vertical = !!context.vertical;
+  const shape = { vertical, anchor: context.anchor };
+  // The atlas reads rows of horizontal lines: a vertical text is measured
+  // line by line
+  const useAtlas = context.useAtlas && !vertical;
   let partition = partitionForMeasure(pending, baseSize, dpi, useAtlas);
   const requests = [];
   for (let i = 0; i < partition.atlas.length; i++) {
@@ -248,7 +272,7 @@ export const measureEdges = async (edges, context, nativeMeasure, cache) => {
   }
   for (let i = 0; i < partition.individual.length; i++) {
     const edge = partition.individual[i];
-    requests.push({ key: edge.key, kind: "line", params: lineParams(edge, textProps, baseSize, dpi), edges: [edge] });
+    requests.push({ key: edge.key, kind: "line", params: lineParams(edge, textProps, baseSize, dpi, shape), edges: [edge] });
   }
   const replies = await nativeMeasure(requests.map((r) => ({ key: r.key, kind: r.kind, count: r.count, params: r.params })));
   const retry = [];
@@ -261,7 +285,7 @@ export const measureEdges = async (edges, context, nativeMeasure, cache) => {
         for (let k = 0; k < request.edges.length; k++) out.set(request.edges[k].key, metrics[k]);
       } else retry.push(...request.edges);
     } else if (reply && reply.bounds) {
-      out.set(request.key, metricFromBounds(reply.bounds, page));
+      out.set(request.key, metricFromBounds(reply.bounds, page, vertical));
     } else {
       throw new Error("Photoshop did not measure a text line.");
     }
@@ -269,11 +293,11 @@ export const measureEdges = async (edges, context, nativeMeasure, cache) => {
   // An atlas that failed (a glyph out of its row) is measured line by line
   if (retry.length) {
     partition = { atlas: [], individual: retry };
-    const singles = retry.map((edge) => ({ key: edge.key, kind: "line", params: lineParams(edge, textProps, baseSize, dpi) }));
+    const singles = retry.map((edge) => ({ key: edge.key, kind: "line", params: lineParams(edge, textProps, baseSize, dpi, shape) }));
     const again = await nativeMeasure(singles);
     for (let i = 0; i < singles.length; i++) {
       if (!again || !again[i] || !again[i].bounds) throw new Error("Photoshop did not measure a text line.");
-      out.set(singles[i].key, metricFromBounds(again[i].bounds, page));
+      out.set(singles[i].key, metricFromBounds(again[i].bounds, page, vertical));
     }
   }
   for (let i = 0; i < pending.length; i++) if (out.has(pending[i].key)) rememberMetric(pending[i].key, out.get(pending[i].key));

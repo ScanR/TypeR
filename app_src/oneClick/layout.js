@@ -11,6 +11,8 @@
 import { compileGraph, composeText, probesForGraph } from "./textGraph";
 import { measureEdges } from "./measureSpec";
 import { solve, solverInternals } from "./solver";
+import { columnsInternals, columnTraits, wordStarts } from "./columns";
+import { isWide, isWideLetter, charactersOf } from "./cjk";
 import { box, clipToSide, simplify } from "./geometry";
 
 export class NoPlacementError extends Error {
@@ -23,8 +25,50 @@ export class NoPlacementError extends Error {
 
 const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
 
-// Multi-word lines are first estimated from their words and a measured space
-const estimateLineMetrics = (graph, probes, spaces, cache) => {
+// The pixel of margin a measured line has on each side (metricFromBounds)
+const MEASURE_MARGIN = 1 / 64;
+
+// What a font's square advances by in each style of a text that breaks
+// between its characters: the width two of them have more than one
+const squaresOf = (wides, cache) => {
+  const squares = {};
+  for (let i = 0; i < (wides || []).length; i++) {
+    const one = cache.get(wides[i].one.key);
+    const two = cache.get(wides[i].two.key);
+    if (!one || !two) throw new Error("Missing native font probe");
+    squares[wides[i].style] = { advance: Math.max(0.2, two.right - two.left - (one.right - one.left)), one };
+  }
+  return squares;
+};
+
+// Whether a piece of text is ideographs and kana only, all in one style: its
+// ink is the font's squares, known without a measurement
+const plainSquares = (edge, graph) => {
+  if (edge.blank || !edge.text) return false;
+  const characters = charactersOf(edge.text);
+  for (let i = 0; i < characters.length; i++) if (!isWideLetter(characters[i])) return false;
+  const keys = graph.styles._keys;
+  for (let i = 1; i < edge.indices.length; i++) if (keys[edge.indices[i]] !== keys[edge.indices[0]]) return false;
+  return true;
+};
+
+// The room an unmeasured side of a piece keeps inside its squares: half of
+// what its ink leaves of them. A piece with other characters (a Latin word, a
+// number) has letters of its own widths: a small side bearing.
+const sideRoom = (edge, metric, graph, squares) => {
+  const square = squares[graph.styles._keys[edge.indices[0]]];
+  if (!square) return 0.04;
+  const characters = charactersOf(edge.text);
+  for (let i = 0; i < characters.length; i++) if (!isWide(characters[i])) return 0.04;
+  const ink = metric.right - metric.left - 2 * MEASURE_MARGIN;
+  return Math.max(0, (characters.length * square.advance - ink) / 2);
+};
+
+// Multi-word lines are first estimated from their words and a measured space.
+// Where two pieces follow each other with no space (Chinese, Japanese), from
+// the room each keeps in the squares of its characters. A line of ideographs
+// alone needs no measurement at all: the square, as many times.
+const estimateLineMetrics = (graph, probes, spaces, cache, wides) => {
   let space = 0.3;
   for (let i = 0; i < spaces.length; i++) {
     const sm = cache.get(spaces[i].key);
@@ -33,20 +77,38 @@ const estimateLineMetrics = (graph, probes, spaces, cache) => {
     const gap = Math.max(0.05, sm.right - sm.left - 2 * (xm.right - xm.left));
     space = i === 0 ? gap : Math.max(space, gap);
   }
+  const squares = squaresOf(wides, cache);
+  const fromStart = graph.anchor === "start";
   const estimated = {};
   for (let v = 0; v < graph.variants.length; v++) {
     const variant = graph.variants[v];
+    const tight = variant.tight || {};
     const singles = {};
     for (let i = 0; i < variant.edges.length; i++) {
       const edge = variant.edges[i];
-      if (edge.to === edge.from + 1) singles[edge.from] = edge;
+      if (edge.to !== edge.from + 1) continue;
+      singles[edge.from] = edge;
+      if (cache.has(edge.key) || !plainSquares(edge, graph)) continue;
+      const square = squares[graph.styles._keys[edge.indices[0]]];
+      if (!square) continue;
+      const width = square.one.right - square.one.left + (charactersOf(edge.text).length - 1) * square.advance;
+      const left = fromStart ? square.one.left : (square.one.left + square.one.right) / 2 - width / 2;
+      cache.set(edge.key, { left, right: left + width, top: square.one.top, bottom: square.one.bottom });
+      estimated[edge.key] = true;
     }
+    const rooms = {};
+    const roomOf = (node) => {
+      if (rooms[node] === undefined) rooms[node] = sideRoom(singles[node], cache.get(singles[node].key), graph, squares);
+      return rooms[node];
+    };
     for (let i = 0; i < variant.edges.length; i++) {
       const edge = variant.edges[i];
       if (cache.has(edge.key)) continue;
       let width = 0;
       let top = Infinity;
       let bottom = -Infinity;
+      let first = null;
+      let previous = -1;
       for (let n = edge.from; n < edge.to; n++) {
         const atomic = singles[n];
         // Adjacent authored spaces: an empty segment, its gap still counts
@@ -56,15 +118,36 @@ const estimateLineMetrics = (graph, probes, spaces, cache) => {
         }
         const metric = cache.get(atomic.key);
         if (!metric) throw new Error("Missing word measurement");
-        width += metric.right - metric.left + (n > edge.from ? space : 0);
+        let gap = n > edge.from ? space : 0;
+        if (n > edge.from && tight[n] && previous === n - 1) gap = roomOf(previous) + roomOf(n) - 2 * MEASURE_MARGIN;
+        width += metric.right - metric.left + gap;
         top = Math.min(top, metric.top);
         bottom = Math.max(bottom, metric.bottom);
+        if (!first) first = metric;
+        previous = n;
       }
-      cache.set(edge.key, { left: -width / 2, right: width / 2, top, bottom });
+      // Columns set from the top start where their first piece does
+      const left = fromStart && first ? first.left : -width / 2;
+      cache.set(edge.key, { left, right: left + width, top, bottom });
       estimated[edge.key] = true;
     }
   }
   return estimated;
+};
+
+// The search that lays a text out: the solver's centred lines, or columns of
+// one length for a vertical text set from the top
+const engineOf = (graph) => (graph.anchor === "start" ? columnsInternals : solverInternals);
+const solveWith = (graph, batch) => (graph.anchor === "start" ? columnsInternals.solve(batch) : solve(batch));
+
+// How many words the solver takes a text for (its margins and proportions go
+// by it): a Chinese or Japanese word is about two characters
+const wordCount = (source) => {
+  const spaced = (source.match(/\S+/g) || []).length;
+  const characters = charactersOf(source);
+  let letters = 0;
+  for (let i = 0; i < characters.length; i++) if (isWideLetter(characters[i])) letters++;
+  return Math.max(spaced, Math.round(letters / 2));
 };
 
 // Room kept between the text and the neck of a connected bubble
@@ -148,12 +231,14 @@ const solverModel = (graph, plan, cache, probes, sizes, data) => {
     wordRoom: poly === plan.cleanPolygon ? null : box(poly).width - 2 * pad,
     kind: plan.kind,
     connected: !!plan.connected,
-    profileWords: (graph.source.match(/\S+/g) || []).length,
+    profileWords: wordCount(graph.source),
     deadline: Date.now() + 2500,
   };
   if (opts.max < opts.min) opts.max = opts.min;
   // No lone punctuation line under words, but "?!" on its own has no words
   const loneLineFlag = /^[\s.,!?;:]+$/.test(graph.source) ? 0 : 4;
+  const columns = graph.anchor === "start";
+  if (columns && graph.wordStarts === undefined) graph.wordStarts = wordStarts(graph.source);
   const variants = graph.variants.map((variant) => ({
     nodes: variant.nodes,
     insertion: variant.insertion,
@@ -163,6 +248,7 @@ const solverModel = (graph, plan, cache, probes, sizes, data) => {
       flags: (/^(\.{2,}|…+|-)$/.test(edge.text) ? 1 : 0) + (/(\.{2,}|…+|-)$/.test(edge.text) ? 2 : 0) + (/^[\s.,!?;:]+$/.test(edge.text) ? loneLineFlag : 0),
       leading: edge.leading,
       metric: cache.get(edge.key),
+      ...(columns ? columnTraits(edge.text, graph.wordStarts, edge.indices.length ? edge.indices[edge.indices.length - 1] + 1 : -1) : null),
     })),
   }));
   return { variants, poly, selection, opts };
@@ -224,7 +310,7 @@ const verifyPackedChoice = (graph, model, choice, exact) => {
     penalty: choice.penalty,
     variant: model.variants[choice.variant],
   };
-  solverInternals.rescore(candidate, model.selection, opts, model.poly);
+  engineOf(graph).rescore(candidate, model.selection, opts, model.poly);
   return {
     choice: {
       variant: choice.variant,
@@ -255,7 +341,7 @@ const verifyNativeChoice = async (graph, model, choice, exact, measure) => {
       if (!retry.edges[i].metric) throw new Error("Font measurements expired");
     }
     const opts = { ...model.opts, max: choice.size, deadline: Date.now() + 1500 };
-    choice = packChoice(solverInternals.search(retry, model.poly, model.selection, opts), variantIndex, model);
+    choice = packChoice(engineOf(graph).search(retry, model.poly, model.selection, opts), variantIndex, model);
   }
   return { verified: null, cache };
 };
@@ -275,7 +361,7 @@ const narrowedSearch = (graph, model, estimated) => {
     const m = variant.edges[i].metric;
     variant.edges[i].metric = { ...m, left: m.left * (1 - ESTIMATE_SLACK), right: m.right * (1 - ESTIMATE_SLACK) };
   }
-  return packChoice(solverInternals.search(variant, model.poly, model.selection, { ...model.opts, deadline: Date.now() + 2500 }), 0, model);
+  return packChoice(engineOf(graph).search(variant, model.poly, model.selection, { ...model.opts, deadline: Date.now() + 2500 }), 0, model);
 };
 
 // Could any lines fit at this size, by the estimates alone? No measurement:
@@ -285,7 +371,7 @@ const estimatedFit = (graph, plan, data, size, cache, probes, estimated) => {
   for (let fine = 0; fine < 2; fine++) {
     const model = solverModel(graph, plan, cache, probes, { min: size, max: size }, data);
     if (fine) model.opts.fineCentres = true;
-    const solved = solve({ id: 1, models: [model] }).plans[0];
+    const solved = solveWith(graph, { id: 1, models: [model] }).plans[0];
     if (solved && (solved.plain || (solved.alternatives && solved.alternatives.length))) return true;
     if (narrowedSearch(graph, model, estimated)) return true;
   }
@@ -308,7 +394,7 @@ export const roundedSize = (sizePx, graph) => {
 const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, measure, fine, lean) => {
   const model = solverModel(graph, plan, cache, probes, sizes, data);
   if (fine) model.opts.fineCentres = true;
-  const solved = solve({ id: 1, models: [model] }).plans[0];
+  const solved = solveWith(graph, { id: 1, models: [model] }).plans[0];
   let exact = new Map();
   cache.forEach((value, key) => { if (!estimated[key]) exact.set(key, value); });
   let plain = solved && solved.plain;
@@ -323,7 +409,7 @@ const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, me
     exact = (await measure(graph.variants[0].edges, exact)).cache;
     const variant = model.variants[0];
     for (let i = 0; i < variant.edges.length; i++) variant.edges[i].metric = exact.get(graph.variants[0].edges[i].key);
-    plain = packChoice(solverInternals.search(variant, model.poly, model.selection, { ...model.opts, deadline: Date.now() + 2500 }), 0, model);
+    plain = packChoice(engineOf(graph).search(variant, model.poly, model.selection, { ...model.opts, deadline: Date.now() + 2500 }), 0, model);
   }
   const check = await verifyNativeChoice(graph, model, plain, exact, measure);
   exact = check.cache;
@@ -334,9 +420,9 @@ const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, me
     const other = await verifyNativeChoice(graph, model, proposal, exact, measure);
     exact = other.cache;
     if (other.verified) {
-      if (!best || solverInternals.rank(other.verified.candidate) > solverInternals.rank(best.candidate)) best = other.verified;
+      if (!best || engineOf(graph).rank(other.verified.candidate) > engineOf(graph).rank(best.candidate)) best = other.verified;
       const next = alternatives[i + 1];
-      if (!next || solverInternals.rank(other.verified.candidate) >= next.size - next.penalty) break;
+      if (!next || engineOf(graph).rank(other.verified.candidate) >= next.size - next.penalty) break;
     }
   }
   return { best, model, exact };
@@ -359,7 +445,7 @@ export const planText = async (plan, payload, context) => {
   const timing = { measure: 0, solve: 0 };
   const measure = async (edges, cache) => {
     const mark = now();
-    const result = await measureEdges(edges, { textProps: graphRef.graph.data.style.textProps, baseSize: graphRef.graph.baseSize, dpi: graphRef.graph.dpi, page, useAtlas: context.useAtlas }, context.measure, cache);
+    const result = await measureEdges(edges, { textProps: graphRef.graph.data.style.textProps, baseSize: graphRef.graph.baseSize, dpi: graphRef.graph.dpi, page, useAtlas: context.useAtlas, vertical: graphRef.graph.vertical, anchor: graphRef.graph.anchor }, context.measure, cache);
     timing.measure += now() - mark;
     return result;
   };
@@ -372,23 +458,31 @@ export const planText = async (plan, payload, context) => {
       allowHyphen,
       breakPoints: context.breakPoints,
       hyphenationLanguage: context.hyphenationLanguage,
+      vertical: !!payload.vertical,
+      anchor: payload.anchor,
     });
     if (allowHyphen && graph.variants.length < 2) return null;
     graphRef.graph = graph;
-    const { probes, spaces } = probesForGraph(graph);
+    const { probes, spaces, wides } = probesForGraph(graph);
+    const squared = wides.length > 0;
     const singles = [];
     for (let v = 0; v < graph.variants.length; v++) {
       const edges = graph.variants[v].edges;
-      for (let i = 0; i < edges.length; i++) if (edges[i].to === edges[i].from + 1) singles.push(edges[i]);
+      // A piece of ideographs alone is estimated from the font's square
+      for (let i = 0; i < edges.length; i++) if (edges[i].to === edges[i].from + 1 && !(squared && plainSquares(edges[i], graph))) singles.push(edges[i]);
     }
-    const initial = await measure([...probes, ...spaces, ...singles], null);
+    const squareProbes = [];
+    for (let i = 0; i < wides.length; i++) squareProbes.push(wides[i].one, wides[i].two);
+    const initial = await measure([...probes, ...spaces, ...squareProbes, ...singles], null);
     const cache = initial.cache;
-    const estimated = estimateLineMetrics(graph, probes, spaces, cache);
+    const estimated = estimateLineMetrics(graph, probes, spaces, cache, wides);
     const stylePx = (graph.baseSize * graph.dpi) / 72;
     const maxPx = policy.maxPx > 0 ? policy.maxPx : policy.smallest ? stylePx * (policy.minScale || 0.75) : stylePx;
     // Native measurements outlive a pass: later sizes reuse them
     const known = new Map();
-    const lean = !!context.leanMeasure;
+    // A text that breaks at every character has hundreds of candidate lines:
+    // never all measured, in either host
+    const lean = !!context.leanMeasure || graph.variants[0].edges.length > 600;
     const seed = () => {
       const seeded = new Map(cache);
       const guessed = {};
@@ -502,6 +596,31 @@ const overflowPlan = (plan, ratio) => {
   };
 };
 
+// A vertical text is laid out a quarter turn back, as a horizontal one whose
+// lines are its columns: the bubble turned a quarter anticlockwise, so that
+// the top of a column is the start of a line and the column on the right is
+// the first line. A point (x, y) of the page goes to (y, page width - x);
+// measureSpec.js reads the lines and composeText (textGraph.js) writes the
+// result the same way.
+const turnedPoint = (point, page) => [point[1], page.width - point[0]];
+const turnedPolygon = (polygon, page) => (polygon ? polygon.map((point) => turnedPoint(point, page)) : polygon);
+export const turnedPlan = (plan, page) => {
+  const b = plan.selection;
+  const left = b.yMid - b.height / 2;
+  const top = page.width - (b.xMid + b.width / 2);
+  const selection = b && { ...b, left, top, right: left + b.height, bottom: top + b.width, width: b.height, height: b.width, xMid: b.yMid, yMid: page.width - b.xMid };
+  const neck = (pair) => (pair ? [turnedPoint(pair[0], page), turnedPoint(pair[1], page)] : pair);
+  return {
+    ...plan,
+    selection,
+    cleanPolygon: turnedPolygon(plan.cleanPolygon, page),
+    outline: turnedPolygon(plan.outline, page),
+    click: plan.click ? { ...plan.click, x: plan.click.y, y: page.width - plan.click.x } : plan.click,
+    neck: neck(plan.neck),
+    necks: plan.necks ? plan.necks.map(neck) : plan.necks,
+  };
+};
+
 // The ladders below try the same text several times: measure each request once
 const rememberedMeasure = (nativeMeasure) => {
   const known = new Map();
@@ -556,7 +675,8 @@ export const marginSteps = (plan, payload) => {
 // ladder: the style size first, then a smaller size, the hyphenation, and only
 // then a smaller margin. Its padding used to give way before any shrinking,
 // which set a long line right against the outline of a small chamber.
-const planWithFallbacks = async (plan, payload, context) => {
+const planWithFallbacks = async (pagePlan, payload, context) => {
+  const plan = payload.vertical ? turnedPlan(pagePlan, context.page) : pagePlan;
   const measure = rememberedMeasure(context.measure);
   const bare = { ...payload, padding: 0, noMargin: true };
   const smallest = { ...context.sizePolicy, smallest: true };

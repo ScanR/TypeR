@@ -126,6 +126,16 @@ const EditStyleModal = React.memo(function EditStyleModal() {
     setEdited(true);
   };
 
+  // Kept with the style's text settings, where Photoshop keeps it: a style
+  // copied from a vertical layer is vertical
+  const vertical = textProps?.layerText?.orientation === "vertical";
+  const changeOrientation = (e) => {
+    const newProps = deepClone(textProps);
+    newProps.layerText.orientation = e.target.value === "vertical" ? "vertical" : "horizontal";
+    setTextProps(newProps);
+    setEdited(true);
+  };
+
   const changeBubbleType = (e) => {
     setBubbleType(BUBBLE_TYPES.includes(e.target.value) ? e.target.value : "");
     setEdited(true);
@@ -311,6 +321,21 @@ const EditStyleModal = React.memo(function EditStyleModal() {
                 </select>
               </div>
               <div className="field-descr">{locale.editStyleTextTypeDescr}</div>
+            </div>
+            <div className="field hostBrdTopContrast">
+              <div className="field-label">{locale.editStyleOrientationLabel}</div>
+              <div className="field-input">
+                <select
+                  value={vertical ? "vertical" : "horizontal"}
+                  onChange={changeOrientation}
+                  className="topcoat-textarea"
+                  aria-label={locale.editStyleOrientationLabel}
+                >
+                  <option value="horizontal">{locale.editStyleOrientationHorizontal}</option>
+                  <option value="vertical">{locale.editStyleOrientationVertical}</option>
+                </select>
+              </div>
+              <div className="field-descr">{locale.editStyleOrientationDescr}</div>
             </div>
             <div className="field hostBrdTopContrast" data-tour="bubble-type">
               <div className="field-label">{locale.bubbleTypeLabel || "Bubble type"}</div>

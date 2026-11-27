@@ -1,7 +1,8 @@
 // Smart paste orchestration, shared by both hosts. It runs in the UXP host
 // and in the CEP panel; the host adapter only talks to Photoshop:
 //   adapter.capture(trigger) -> input (see bubblePlan.js) + { activeTextSize,
-//     activeTextUnit }
+//     activeTextUnit, vertical (new text is vertical there: TypeR Studio's
+//     Type tool) }
 //   adapter.measure(requests) -> replies (see measureSpec.js)
 //   adapter.resolveRunStyle(textStyle, run) -> textStyle (optional)
 //   adapter.useAtlas -> boolean
@@ -131,6 +132,16 @@ export const styleForKind = (line, kind, roleStyles, source) => {
   return { style: line.style, role: null };
 };
 
+// A style taken from a vertical text is vertical (Photoshop keeps a text's
+// orientation with its layer), and sets its columns from the top unless it is
+// centred: Chinese and Japanese pages align their columns on the top
+export const isVerticalStyle = (style) => !!(style && style.textProps && style.textProps.layerText && style.textProps.layerText.orientation === "vertical");
+export const columnAnchor = (style) => {
+  const ranges = style && style.textProps && style.textProps.layerText && style.textProps.layerText.paragraphStyleRange;
+  const paragraph = ranges && ranges[0] && ranges[0].paragraphStyle;
+  return paragraph && paragraph.alignment === "center" ? "centre" : "start";
+};
+
 const validStyle = (style) => !!(style && style.textProps && style.textProps.layerText &&
   style.textProps.layerText.textStyleRange && style.textProps.layerText.textStyleRange[0] &&
   style.textProps.layerText.paragraphStyleRange && style.textProps.layerText.paragraphStyleRange[0]);
@@ -227,6 +238,8 @@ export const prepareSmartPaste = async (request, adapter) => {
       style,
       direction: settings.direction,
       padding: settings.padding || 0,
+      vertical: isVerticalStyle(style) || input.vertical === true,
+      anchor: columnAnchor(style),
     };
     const context = {
       page,
@@ -256,6 +269,7 @@ export const prepareSmartPaste = async (request, adapter) => {
         size: text.size,
         tier: text.tier,
         hyphenated: text.hyphenated,
+        vertical: payload.vertical,
         axis: text.candidate.axis,
         top: text.candidate.top,
         bottom: text.candidate.bottom,
