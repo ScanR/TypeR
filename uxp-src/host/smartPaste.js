@@ -29,6 +29,9 @@ const CLEAN_LAYER_NAME = "TypeR Clean";
 const HISTORY_NAME = "TyperTools Smart Paste";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
+// True once the panel has a paste to follow in the history: a smart paste
+// committed here, or a history reading it asked for (it records a classic
+// paste between two of them). Until then no history move is reported.
 let historyTracked = false;
 const hasTrackedHistory = () => historyTracked;
 
@@ -762,6 +765,7 @@ function getHistorySnapshotObj(data) {
 }
 
 function getHistorySnapshot(data) {
+  historyTracked = true;
   return JSON.stringify(getHistorySnapshotObj(data));
 }
 

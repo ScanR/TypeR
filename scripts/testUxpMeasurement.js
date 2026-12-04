@@ -182,5 +182,15 @@ const measure = async requests => {
   ps.app.documents = savedDocuments;
   assert.strictEqual(refused.ok, false);
   assert.strictEqual(typeof refused.code, 'string', 'smartPaste answers a code instead of throwing');
+  // Undo sync: the panel records a classic paste between two history
+  // readings it asks for, so history moves are reported from the first of
+  // them on, without waiting for a smart paste commit. The host's own
+  // reading (the one it sends with each move) does not count.
+  const untracked = createLoader({ photoshop: ps, './photoshop': port.exports })('uxp-src/host/smartPaste.js');
+  assert.strictEqual(untracked.hasTrackedHistory(), false, 'nothing to follow before the first paste');
+  untracked.getHistorySnapshotObj();
+  assert.strictEqual(untracked.hasTrackedHistory(), false);
+  untracked.methods.getHistorySnapshot();
+  assert.strictEqual(untracked.hasTrackedHistory(), true, 'the panel asked for the history: its moves must be reported');
   console.log('UXP measurements passed: batched calls, mixed requests, DPI, fallback and history restoration');
 })().catch(error => { console.error(error); process.exitCode = 1; });

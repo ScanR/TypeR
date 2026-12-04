@@ -1088,6 +1088,10 @@ uxp.entrypoints.setup({
         if (!wasVisible && webViewAttempt) watchWebViewRefusal(viewGeneration, webViewAttempt);
         recoverRenderer();
         post({ type: "visibility", hidden: false });
+        // History moves are not reported to a hidden panel: tell it where the
+        // history stands now, or an Undo made meanwhile leaves the script on
+        // the line after the paste it removed
+        if (!wasVisible) onHistoryChanged();
       },
       hide() {
         if (crashTrace) crashTrace.note("lifecycle", "panel hide");

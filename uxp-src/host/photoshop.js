@@ -34,6 +34,10 @@ class PhotoshopError extends Error {
 let trace = null;
 
 const BATCH_OPTIONS = { synchronousExecution: true, immediateRedraw: false };
+// Photoshop stops a batch at its first failed command and answers nothing for
+// the ones after it. Reads change nothing, so they all run: one layer that is
+// gone must not hide every answer that follows.
+const GET_BATCH_OPTIONS = { synchronousExecution: true, immediateRedraw: false, continueOnError: true };
 
 // executeAction / executeActionGet: throws when Photoshop refuses the command
 function play(descriptor) {
@@ -61,11 +65,12 @@ function get(target) {
   return play({ _obj: "get", _target: target });
 }
 
+// One answer per target, in order: an error descriptor for a read Photoshop refused
 function getMany(targets) {
   if (!targets || !targets.length) return [];
   const started = trace ? Date.now() : 0;
   const payload = targets.map((target) => ({ _obj: "get", _target: target, _options: SILENT }));
-  const results = batchPlay(payload, BATCH_OPTIONS) || [];
+  const results = batchPlay(payload, GET_BATCH_OPTIONS) || [];
   if (trace) trace({ _obj: "getBatch(" + targets.length + ")" }, Date.now() - started);
   return results;
 }
@@ -1958,8 +1963,16 @@ function _alignTextLayersToDoubleBubble(state) {
 function _getLayerStroke(layerIndex) {
   try {
     const reference = typeof layerIndex === "number" ? { _ref: "layer", _index: layerIndex } : TARGET_LAYER;
-    const desc = get([{ _property: "layerEffects" }, reference]);
-    const fx = desc.layerEffects;
+    return _strokeFromLayerEffects(get([{ _property: "layerEffects" }, reference]).layerEffects);
+  } catch (strokeError) {
+    return null;
+  }
+}
+
+// The stroke in a layerEffects descriptor already read, as host.js answers
+// it. Never throws.
+function _strokeFromLayerEffects(fx) {
+  try {
     if (!fx) return null;
 
     let fr = fx.frameFX || null;
@@ -3058,28 +3071,8 @@ function _getActiveLayerTextObj(knownLayerId) {
       bounds = _getBoundsFromDescriptor(replies[2].bounds);
     } catch (boundsError) {}
   }
-  let stroke = null;
-  try {
-    const effects = replies[3] && replies[3]._obj !== "error" ? replies[3].layerEffects : null;
-    if (effects && effects.frameFX) {
-      const fx = effects.frameFX;
-      const color = fx.color || {};
-      stroke = {
-        enabled: fx.enabled !== false,
-        size: fx.size !== undefined ? Math.round(unitValue(fx.size)) : 5,
-        opacity: fx.opacity !== undefined ? Math.round(unitValue(fx.opacity)) : 100,
-        color: {
-          r: Math.round(color.red !== undefined ? color.red : (color.redFloat !== undefined ? color.redFloat * 255 : 255)),
-          g: Math.round(color.grain !== undefined ? color.grain : (color.greenFloat !== undefined ? color.greenFloat * 255 : 255)),
-          b: Math.round(color.blue !== undefined ? color.blue : (color.blueFloat !== undefined ? color.blueFloat * 255 : 255)),
-        },
-      };
-    }
-  } catch (strokeError) {
-    try {
-      stroke = _getLayerStroke();
-    } catch (fallbackStrokeError) {}
-  }
+  // The same reading as _getLayerStroke, on the effects this batch brought back
+  const stroke = replies[3] && replies[3]._obj !== "error" ? _strokeFromLayerEffects(replies[3].layerEffects) : null;
   return {
     layerId,
     bounds,
@@ -4705,6 +4698,8 @@ module.exports = {
     _scaleTextShape, _textResizePlan, _appliedSizeRatio, _keepLiveTextSize, _alignPlacementMap,
     // where a new text goes in the layer stack
     _raiseNewTextLayer,
+    // cleaning layers
+    _setLayerVisibilityByIds,
     // multi-bubble: the selection tool goes back to "New selection"
     _ensureNewSelectionMode,
     // the auto-centre entry point, run against a simulated Photoshop

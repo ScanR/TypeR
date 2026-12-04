@@ -296,6 +296,7 @@ const HOST_HELPERS = [
 ];
 const host = new Function(hostSource + "\nreturn {" + HOST_HELPERS.join(", ") + "};")();
 
+const mainSourceText = () => fs.readFileSync(path.join(root, "uxp-src/host/main.js"), "utf8");
 const loadPortModule = (photoshop) => {
   const filename = path.join(root, "uxp-src/host/photoshop.js");
   const stubs = {
@@ -452,6 +453,81 @@ assert.doesNotThrow(() => refusing._raiseNewTextLayer());
 assert.match(hostSource, /charIDToTypeID\("Frnt"\)/, "host.js brings the new text to the front the same way");
 assert.match(hostSource, /function _cleanLayerAbove\(\)/, "host.js raises a text only when the clean layer is above it");
 assert.doesNotMatch(hostSource, /_topSlotOfStack|putIndex\(charID\.Layer, slot/, "host.js no longer moves a new text by index");
+
+/* ------------------------- batched reads ------------------------- */
+
+// Photoshop stops a batch at its first failed command and answers nothing
+// for the commands after it, unless the batch asks to continue (measured in
+// Photoshop 27.7). The simulator does the same.
+const stoppingPhotoshop = (answer, documents = 1) => ({
+  action: {
+    batchPlay: (commands, options) => {
+      const replies = [];
+      for (let i = 0; i < commands.length; i++) {
+        const reply = answer(commands[i]);
+        replies.push(reply);
+        if (reply && reply._obj === "error" && !(options && options.continueOnError)) break;
+      }
+      return replies;
+    },
+  },
+  app: { documents: { length: documents } },
+  core: {},
+  constants: { LayerKind: {} },
+});
+const refusedRead = { _obj: "error", result: -25920, message: "The object \u201clayer\u201d is not currently available." };
+const readProperty = (command) => (command._obj === "get" ? command._target[0]._property : null);
+const pixels = (value) => ({ _unit: "pixelsUnit", _value: value });
+// A cleaning layer deleted while the set was hidden: the others come back
+const shownLayers = [];
+const visibilityPort = loadPortModule(stoppingPhotoshop((command) => {
+  if (command._obj === "get") return command._target[1]._id === 12 ? refusedRead : { layerID: command._target[1]._id };
+  shownLayers.push(command);
+  return {};
+}))._internals;
+assert.deepStrictEqual(visibilityPort.getMany([11, 12, 13].map((id) => [{ _property: "layerID" }, { _ref: "layer", _id: id }])).map((reply) => reply._obj || reply.layerID),
+  [11, "error", 13], "a refused read must not hide the answers after it");
+assert.strictEqual(visibilityPort._setLayerVisibilityByIds([11, 12, 13, 14], true), 3);
+assert.strictEqual(shownLayers.length, 1);
+assert.strictEqual(shownLayers[0]._obj, "show");
+assert.deepStrictEqual(shownLayers[0].null.map((reference) => reference._id), [11, 13, 14], "the layers after a deleted one are shown again");
+// A command that changes the document still stops the batch it is in
+assert.throws(() => visibilityPort.playMany([{ _obj: "get", _target: [{ _property: "layerID" }, { _ref: "layer", _id: 12 }] }, { _obj: "show", null: [] }]), /not currently available/);
+assert.strictEqual(shownLayers.length, 1, "nothing runs after a failed command of a write batch");
+// Photoshop refuses the reads of the active layer: the panel still learns the selection
+const noTargetSnapshot = JSON.parse(loadPortModule(stoppingPhotoshop((command) => {
+  const property = readProperty(command);
+  if (property === "selection") return { selection: { top: pixels(10), left: pixels(20), bottom: pixels(110), right: pixels(220) } };
+  if (property === "targetLayersIDs") return { targetLayersIDs: [] };
+  if (property === "itemIndex") return { itemIndex: 4 };
+  return refusedRead;
+})).methods.getTypeRPanelSnapshot({}));
+assert.ok(noTargetSnapshot.selection, "the selection is read although the layer reads before it failed");
+assert.deepStrictEqual([noTargetSnapshot.selection.left, noTargetSnapshot.selection.top, noTargetSnapshot.selection.right, noTargetSnapshot.selection.bottom], [20, 10, 220, 110]);
+assert.deepStrictEqual(noTargetSnapshot.layers, []);
+// The panel reads the stroke of the active text as host.js does: its
+// position, a grayscale document's gray, a stroke kept in a list, no rounding
+const activeTextWith = (layerEffects) => JSON.parse(loadPortModule(stoppingPhotoshop((command) => {
+  const property = readProperty(command);
+  if (property === "textKey") return { textKey: { textKey: "Hi", textStyleRange: [], paragraphStyleRange: [] } };
+  if (property === "layerID") return { layerID: 5 };
+  if (property === "bounds") return { bounds: { top: pixels(1), left: pixels(2), bottom: pixels(31), right: pixels(42) } };
+  if (property === "layerEffects") return layerEffects ? { layerEffects } : refusedRead;
+  return {};
+})).methods.getActiveLayerText());
+const frame = (color, extra = {}) => Object.assign({ _obj: "frameFX", enabled: true, style: { _enum: "frameStyle", _value: "outsetFrame" }, size: pixels(3), opacity: { _unit: "percentUnit", _value: 80 }, color }, extra);
+assert.deepStrictEqual(activeTextWith({ frameFX: frame({ _obj: "RGBColor", red: 12.5, grain: 0, blue: 255 }) }).stroke,
+  { enabled: true, position: "outer", size: 3, opacity: 80, color: { r: 12.5, g: 0, b: 255 } });
+assert.deepStrictEqual(activeTextWith({ frameFX: frame({ _obj: "grayscale", gray: 100 }) }).stroke.color, { r: 0, g: 0, b: 0 }, "a black stroke of a grayscale document is black");
+assert.deepStrictEqual(activeTextWith({ frameFX: frame({ _obj: "grayscale", gray: 0 }, { style: { _enum: "frameStyle", _value: "insetFrame" } }) }).stroke,
+  { enabled: true, position: "other", size: 3, opacity: 80, color: { r: 255, g: 255, b: 255 } });
+assert.deepStrictEqual(activeTextWith({ frameFXMulti: [frame({ _obj: "RGBColor", red: 1, grain: 2, blue: 3 }, { enabled: false })] }).stroke,
+  { enabled: false, position: "outer", size: 3, opacity: 80, color: { r: 1, g: 2, b: 3 } }, "a stroke kept in a list is read");
+const unstroked = activeTextWith(null);
+assert.strictEqual(unstroked.stroke, null, "a layer without effects has no stroke");
+assert.strictEqual(unstroked.layerId, 5, "and its text is still read");
+// Undo sync: a hidden panel hears no history move, so it is told where the history stands when it shows again
+assert.match(mainSourceText(), /if \(!wasVisible\) onHistoryChanged\(\);/, "main.js must resync the history when the panel shows again");
 
 /* -------------- auto-centre and size +/- helpers vs host.js -------------- */
 
