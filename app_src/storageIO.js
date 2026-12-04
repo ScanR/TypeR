@@ -52,10 +52,20 @@ const readRaw = (path, api, nodeFs) => {
 export const readJsonStorage = (path, api = window.cep.fs, nodeFs = getNodeFs()) => {
   const result = readRaw(path, api, nodeFs);
   if (result && !result.err) {
-    try { return { exists: true, data: parseObject(result.data) }; } catch (error) { /* Try the last valid backup. */ }
+    try {
+      const parsed = parseObject(result.data);
+      if (lastWrittenTexts.get(path) !== result.data) lastWrittenTexts.delete(path);
+      return { exists: true, data: parsed };
+    } catch (error) {
+      lastWrittenTexts.delete(path);
+      /* Try the last valid backup. */
+    }
   } else if (!isMissing(result, api)) {
+    lastWrittenTexts.delete(path);
     reportStorageIssue(path, 'read', result && result.err);
     return { exists: true, data: {}, error: 'read' };
+  } else {
+    lastWrittenTexts.delete(path);
   }
   const backup = readRaw(path + '.bak', api, nodeFs);
   if (backup && !backup.err) {
@@ -114,26 +124,31 @@ export const writeJsonStorage = (path, data, api = window.cep.fs, nodeFs = getNo
   try {
     const text = JSON.stringify(data);
     if (typeof text !== 'string' || text.charAt(0) !== '{') throw new Error('invalidStorage');
-    const previous = readRaw(path, api, nodeFs);
-    if (previous && !previous.err) {
-      let valid = previous.data === lastWrittenTexts.get(path);
-      if (!valid) {
-        try { parseObject(previous.data); valid = true; } catch (error) { /* Preserve corrupt original below. */ }
-      }
-      if (valid) {
-        const lastBackup = backupTimes.get(path);
-        if (lastBackup === undefined || Date.now() - lastBackup >= BACKUP_INTERVAL) {
-          writeText(path + '.bak', previous.data, api, nodeFs);
-          backupTimes.set(path, Date.now());
+    const lastBackup = backupTimes.get(path);
+    const backupDue = lastBackup === undefined || Date.now() - lastBackup >= BACKUP_INTERVAL;
+    // Skip synchronous disk read-back between backup intervals when we wrote
+    // the file ourselves earlier in this session.
+    if (backupDue || !lastWrittenTexts.has(path)) {
+      const previous = readRaw(path, api, nodeFs);
+      if (previous && !previous.err) {
+        let valid = previous.data === lastWrittenTexts.get(path);
+        if (!valid) {
+          try { parseObject(previous.data); valid = true; } catch (error) { /* Preserve corrupt original below. */ }
         }
-      } else {
-        // Keep the unreadable bytes aside, then save again: refusing every
-        // later write would leave the user unable to save anything.
-        writeText(path + '.corrupt-' + Date.now(), previous.data, api, nodeFs);
+        if (valid) {
+          if (backupDue) {
+            writeText(path + '.bak', previous.data, api, nodeFs);
+            backupTimes.set(path, Date.now());
+          }
+        } else {
+          // Keep the unreadable bytes aside, then save again: refusing every
+          // later write would leave the user unable to save anything.
+          writeText(path + '.corrupt-' + Date.now(), previous.data, api, nodeFs);
+        }
+      } else if (!isMissing(previous, api)) {
+        reportStorageIssue(path, 'read', previous && previous.err);
+        return false;
       }
-    } else if (!isMissing(previous, api)) {
-      reportStorageIssue(path, 'read', previous && previous.err);
-      return false;
     }
     writeText(path, text, api, nodeFs);
     lastWrittenTexts.set(path, text);

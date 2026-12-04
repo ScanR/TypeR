@@ -365,6 +365,7 @@ export const buildBubblePlan = (input, options = {}) => {
     click,
     bounds: box(cleanPolygon),
     polygon: cleanPolygon,
+    layoutBounds,
     subpaths,
     cleanEnabled: autoClean,
     // A connected chamber does not own the whole selection's histogram

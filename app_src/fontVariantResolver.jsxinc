@@ -19,40 +19,85 @@
 
   var cachedCollection = null;
   var cachedLength = -1;
+  var cachedFirst = "";
+  var cachedMid = "";
+  var cachedLast = "";
   var cachedFonts = [];
+  var cachedByPs = {};
+  var cachedByName = {};
+  var cachedByFamily = {};
+
+  function sampleFontKey(font) {
+    if (!font) return "";
+    return String(font.postScriptName || font.name || "");
+  }
 
   function getFontRecords(fonts) {
     var length = fonts && typeof fonts.length === "number" ? fonts.length : 0;
     if (fonts === cachedCollection && length === cachedLength) return cachedFonts;
+    // In ExtendScript, app.fonts returns a new wrapper object on each access:
+    // fingerprint by length + first/middle/last font so we do not rescan
+    // 500–2,000 installed fonts via DOM on every bold/italic run.
+    if (length > 0 && length === cachedLength) {
+      var first = sampleFontKey(fonts[0]);
+      var mid = sampleFontKey(fonts[length >> 1]);
+      var last = sampleFontKey(fonts[length - 1]);
+      if (first === cachedFirst && mid === cachedMid && last === cachedLast) {
+        cachedCollection = fonts;
+        return cachedFonts;
+      }
+    }
     var records = [];
+    var byPs = {};
+    var byName = {};
+    var byFamily = {};
     for (var i = 0; i < length; i++) {
       var font = fonts[i] || {};
-      records.push({
+      var rec = {
         font: font,
         name: normalize(font.name),
         postScriptName: normalize(font.postScriptName),
         family: normalize(font.family),
         traits: getTraits(font.style),
-      });
+      };
+      records.push(rec);
+      if (rec.postScriptName && !byPs[rec.postScriptName]) byPs[rec.postScriptName] = rec;
+      if (rec.name && !byName[rec.name]) byName[rec.name] = rec;
+      if (rec.family && !byFamily[rec.family]) byFamily[rec.family] = rec;
     }
     cachedCollection = fonts;
     cachedLength = length;
+    cachedFirst = length > 0 ? sampleFontKey(fonts[0]) : "";
+    cachedMid = length > 0 ? sampleFontKey(fonts[length >> 1]) : "";
+    cachedLast = length > 0 ? sampleFontKey(fonts[length - 1]) : "";
     cachedFonts = records;
+    cachedByPs = byPs;
+    cachedByName = byName;
+    cachedByFamily = byFamily;
     return records;
   }
 
   function findBaseFont(records, textStyle) {
     var postScriptName = normalize(textStyle.fontPostScriptName);
     var fontName = normalize(textStyle.fontName);
-    var i;
     if (postScriptName) {
-      for (i = 0; i < records.length; i++) {
-        if (records[i].postScriptName === postScriptName || records[i].name === postScriptName) return records[i];
+      if (records === cachedFonts) {
+        if (cachedByPs[postScriptName]) return cachedByPs[postScriptName];
+        if (cachedByName[postScriptName]) return cachedByName[postScriptName];
+      } else {
+        for (var i = 0; i < records.length; i++) {
+          if (records[i].postScriptName === postScriptName || records[i].name === postScriptName) return records[i];
+        }
       }
     }
     if (fontName) {
-      for (i = 0; i < records.length; i++) {
-        if (records[i].name === fontName || records[i].family === fontName) return records[i];
+      if (records === cachedFonts) {
+        if (cachedByName[fontName]) return cachedByName[fontName];
+        if (cachedByFamily[fontName]) return cachedByFamily[fontName];
+      } else {
+        for (var j = 0; j < records.length; j++) {
+          if (records[j].name === fontName || records[j].family === fontName) return records[j];
+        }
       }
     }
     return null;

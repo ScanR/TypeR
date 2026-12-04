@@ -90,13 +90,24 @@ const useCompactModes = (actionsRef, modesRef, measureRef) => {
       : 0;
     setCompact(needed > available);
   }, [actionsRef, modesRef, measureRef]);
-  // Toggles, labels or the language changed
-  React.useLayoutEffect(update);
+  // Toggles, labels or the language changed (avoid forcing layout on every render)
+  React.useLayoutEffect(() => {
+    update();
+  }, [update]);
   React.useEffect(() => {
     window.addEventListener("resize", update);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(update);
-    return () => window.removeEventListener("resize", update);
-  }, [update]);
+    let observer = null;
+    if (typeof ResizeObserver === "function" && actionsRef.current && actionsRef.current.parentNode) {
+      observer = new ResizeObserver(update);
+      observer.observe(actionsRef.current.parentNode);
+      if (measureRef.current) observer.observe(measureRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", update);
+      if (observer) observer.disconnect();
+    };
+  }, [update, actionsRef, measureRef]);
   return compact;
 };
 

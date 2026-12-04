@@ -17,7 +17,7 @@ import { collectDescendantIds, getAutomaticTagStyles } from "./folderUtils";
 import { perfMeasure } from "./perfDebug";
 import { useKeyboardAccessPrompt } from "./keyboardAccess";
 import { useUxpPlatformPackage } from "./uxpPlatformPackage";
-import { useStudioScript } from "./studioScript";
+import { useStudioScript, useStudioPage } from "./studioScript";
 import { useAutoCollapseGuard } from "./autoCollapse";
 import { TAB_FIELDS, createTab, migrateTabStorage, moveTab } from "./tabStorage";
 import { applyAutoTabNames, getNextDefaultTabName } from "./tabNames";
@@ -403,6 +403,7 @@ const baseReducer = (state, action) => {
   let thenScroll = false;
   let thenSelectStyle = false;
   let forceStylePrefixRefresh = false;
+  let changedUsedLineIndices = null;
   const newState = Object.assign({}, state);
   switch (action.type) {
     case "showFirstRunWalkthrough": {
@@ -520,6 +521,8 @@ const baseReducer = (state, action) => {
     case "setCurrentLineIndex": {
       newState.currentLineIndex = action.index;
       thenSelectStyle = true;
+      // A line reached without a click on it (TypeR Studio's page in front) is shown
+      if (action.scroll) thenScroll = true;
       break;
     }
 
@@ -549,6 +552,7 @@ const baseReducer = (state, action) => {
               styleId: state.currentStyleId,
             },
           };
+          changedUsedLineIndices = [state.currentLineIndex];
         }
       }
       // A paste at a linked page boundary keeps the line but still reveals it.
@@ -567,6 +571,7 @@ const baseReducer = (state, action) => {
 
     case "commitLineBatch": {
       const usedLineStyles = { ...(state.usedLineStyles || {}) };
+      const touched = [];
       for (const entry of action.entries || []) {
         const batchLine = state.lines[entry.lineIndex];
         if (!batchLine || batchLine.ignore || !entry.styleId) continue;
@@ -574,8 +579,10 @@ const baseReducer = (state, action) => {
           rawText: batchLine.rawText,
           styleId: entry.styleId,
         };
+        touched.push(entry.lineIndex);
       }
       newState.usedLineStyles = usedLineStyles;
+      changedUsedLineIndices = touched;
       if (
         typeof action.nextLineIndex === "number" &&
         state.lines[action.nextLineIndex] &&
@@ -1166,7 +1173,9 @@ const baseReducer = (state, action) => {
     }
 
     case "showFeatureTip": {
-      Object.assign(newState, showFeatureTip(newState, action.id));
+      const tipPatch = showFeatureTip(newState, action.id);
+      if (!tipPatch || !Object.keys(tipPatch).length) return state;
+      Object.assign(newState, tipPatch);
       break;
     }
 
@@ -1548,10 +1557,13 @@ const baseReducer = (state, action) => {
     stylePrefixContextChanged = false;
   }
 
-  const needsLineProcessing = needsStyleProcessing || textChanged ||
+  const fullLineProcessing = needsStyleProcessing || textChanged ||
     ignoreLinePrefixesChanged || ignoreTagsChanged || currentFolderTagPriorityChanged ||
-    imagesChanged || stylePrefixContextChanged || usedLineStylesChanged ||
+    imagesChanged || stylePrefixContextChanged ||
     resetLineCounterOnPageChanged || forceStylePrefixRefresh;
+  const incrementalUsedStyleUpdate = !fullLineProcessing && usedLineStylesChanged &&
+    Array.isArray(changedUsedLineIndices) && Array.isArray(state.lines) && state.lines.length > 0;
+  const needsLineProcessing = fullLineProcessing || usedLineStylesChanged;
 
   // Phase 1: Style/folder validation and sorting (only when styles or folders changed)
   if (needsStyleProcessing) {
@@ -1611,8 +1623,43 @@ const baseReducer = (state, action) => {
     newState.styles = sortedStyles;
   }
 
-  // Phase 2: Prefix building + line parsing (only when relevant fields changed)
-  if (needsLineProcessing) {
+  // Phase 2: Prefix building + line parsing (only when relevant fields changed).
+  // Fast O(1) path when a paste only recorded usedLineStyles on 1–3 lines:
+  // update those lines + any following "//" continuation lines without
+  // re-splitting and re-parsing the entire script.
+  if (incrementalUsedStyleUpdate) {
+    const usedLineStyles = newState.usedLineStyles || {};
+    const prevLines = state.lines;
+    const stylesById = new Map(newState.styles.map((style) => [style.id, style]));
+    let nextLines = null;
+    for (let t = 0; t < changedUsedLineIndices.length; t++) {
+      const idx = changedUsedLineIndices[t];
+      const base = (nextLines || prevLines)[idx];
+      if (!base) continue;
+      const entry = usedLineStyles[idx];
+      const nextUsed = entry && entry.rawText === base.rawText ? (stylesById.get(entry.styleId) || null) : null;
+      if (base.usedStyle !== nextUsed) {
+        if (!nextLines) nextLines = prevLines.slice();
+        nextLines[idx] = { ...base, usedStyle: nextUsed };
+      }
+      // Propagate previousStyle to any immediately following "//" continuation lines
+      let prevStyle = (nextLines || prevLines)[idx].usedStyle || (nextLines || prevLines)[idx].style;
+      for (let k = idx + 1; k < prevLines.length; k++) {
+        const cur = (nextLines || prevLines)[k];
+        if (cur.ignore) continue;
+        if (cur.rawText.startsWith("//")) {
+          if (cur.style !== prevStyle) {
+            if (!nextLines) nextLines = prevLines.slice();
+            nextLines[k] = { ...cur, style: prevStyle };
+          }
+          if (cur.usedStyle || prevStyle) prevStyle = cur.usedStyle || prevStyle;
+          continue;
+        }
+        break;
+      }
+    }
+    if (nextLines) newState.lines = nextLines;
+  } else if (needsLineProcessing) {
     const stylePrefixes = [];
     const automaticTagStyles = getAutomaticTagStyles(
       newState.styles,
@@ -1731,7 +1778,15 @@ const baseReducer = (state, action) => {
       newState.currentLine = newState.lines[newIndex] || null;
       newState.currentLineIndex = newIndex;
     }
-    if (thenSelectStyle) {
+    // The tag of the line in use, written or changed where it is (in the script,
+    // without leaving the line): its style is chosen at once, as reaching the
+    // line would. A style picked by hand stays while the tag stays the same.
+    const tagStyleOf = (line) => (line && line.style ? line.style.id : null);
+    const tagEdited = !thenSelectStyle && !lineIndexChanged && !styleIdChanged &&
+      !!state.currentLine && !!newState.currentLine &&
+      state.currentLine.rawIndex === newState.currentLine.rawIndex &&
+      tagStyleOf(state.currentLine) !== tagStyleOf(newState.currentLine);
+    if (thenSelectStyle || tagEdited) {
       // Only explicit prefix styles (and // continuations) drive the style
       // picker on line change; recorded usedStyle must not override the
       // user's manual selection when advancing in multi-bubble mode (#205)
@@ -1808,8 +1863,15 @@ const baseReducer = (state, action) => {
     }
   }
 
-  // Phase 5.6: Tabs the user never renamed follow their script and pages
-  if (newState.tabs && newState.tabs !== state.tabs) {
+  // Phase 5.6: Tabs the user never renamed follow their script and pages.
+  // Skip scanning every line of every tab when only cursor/usedStyle changed.
+  const tabNameInputsChanged = !state.initiated || textChanged || imagesChanged || stylesChanged ||
+    ignoreLinePrefixesChanged ||
+    (newState.tabs && state.tabs && newState.tabs.length !== state.tabs.length) ||
+    action.type === "addTab" || action.type === "closeTab" || action.type === "closeOtherTabs" ||
+    action.type === "closeAllTabs" || action.type === "renameTab" || action.type === "resetTabName" ||
+    action.type === "reorderTabs" || action.type === "switchTab" || action.type === "importState";
+  if (newState.tabs && newState.tabs !== state.tabs && tabNameInputsChanged) {
     newState.tabs = applyAutoTabNames(newState.tabs, getTabNameOptions(newState));
   }
 
@@ -1833,7 +1895,10 @@ const baseReducer = (state, action) => {
       if (
         newState[field] !== state[field] &&
         (field === "text" || field === "currentLineIndex" || field === "currentStyleId" || field === "textScale" ||
-          field === "styles" || field === "usedLineStyles" || field === "storedSelections" || field === "tabs")
+          field === "styles" || field === "usedLineStyles" || field === "storedSelections" || field === "tabs" ||
+          field === "textShapeRUsageCount" || field === "seenFeatureTips" || field === "autoCenterMode" ||
+          field === "multiBubbleMode" || field === "pasteOnClick" || field === "smartPasteAutoClean" ||
+          field === "inlineTextShapeR" || field === "textShapeRBubbleAware")
       ) {
         shouldDebounceStorage = true;
       }
@@ -1880,10 +1945,12 @@ const useContext = (selector = selectWholeState) => {
   if (!store) throw new Error("TypeR context is unavailable");
   const selectorRef = React.useRef(selector);
   selectorRef.current = selector;
-  const selectedRef = React.useRef(selector(store.getState()));
+  const selectedRef = React.useRef(null);
+  const initializedRef = React.useRef(false);
   const renderedSelection = selector(store.getState());
-  if (!shallowEqual(selectedRef.current, renderedSelection)) {
+  if (!initializedRef.current || !shallowEqual(selectedRef.current, renderedSelection)) {
     selectedRef.current = renderedSelection;
+    initializedRef.current = true;
   }
   const [, forceRender] = React.useReducer((count) => count + 1, 0);
 
@@ -2029,6 +2096,8 @@ const ContextProvider = React.memo(function ContextProvider(props) {
   useUxpPlatformPackage();
   // A script sent by TypeR Studio with the pages it opens here
   useStudioScript(dispatch, () => stateRef.current);
+  // In TypeR Studio, the script follows the page in front
+  useStudioPage(dispatch, () => stateRef.current);
   // Photoshop's "Auto-Collapse Iconic Panels" closes a panel in an icon dock at every click on the document
   useAutoCollapseGuard(dispatch);
   useKeyboardAccessPrompt(state.modalType);

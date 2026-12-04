@@ -21,6 +21,7 @@ const keyboard = require("./keyboard");
 const { runJsx, systemCall } = require("./jsx");
 
 const POLL_MS = 25;
+const HIDDEN_POLL_MS = 250;
 // Past this without a new beat, the state on disk is a dead reader's
 const STALE_MS = 2500;
 // Past this without a new beat, the reader is started again
@@ -47,12 +48,16 @@ let focusReports = 0;
 // ("<state file>.focus", answered in ".focus.ack": see typer-keys.cs)
 let focusPath = null;
 let focusRequests = 0;
+let focusAckWatchUntil = 0;
 let lastFocusAck = "";
 let focusAckListener = null;
 let lastReport = null;
 let readerSamples = 0;
 let readerError = "";
 let lastMouseLine = "";
+let panelVisible = true;
+let activePollFn = null;
+let currentIntervalMs = POLL_MS;
 let started = false;
 let accessPath = null;
 
@@ -300,15 +305,17 @@ async function start(onMouseLine, onFocusStolen, onFocusReleased) {
       focusListener();
     }
     if (watchdog.shouldStart(now)) launch();
-    // The reader's answer to the last focus release request (Windows)
-    if (focusPath) {
+    // The reader's answer to the last focus release request (Windows):
+    // only read the ack file while waiting on a recent release request
+    if (focusPath && now <= focusAckWatchUntil) {
       const ack = readState(focusPath + ".ack");
       if (ack && ack !== lastFocusAck) {
         lastFocusAck = ack;
+        focusAckWatchUntil = 0;
         if (focusAckListener) focusAckListener(ack);
       }
     }
-    if (mouseListener) {
+    if (mouseListener && panelVisible) {
       const line = readState(statePath + ".mouse");
       // Each line is unique (helper pid and press number): a line that was
       // already on disk when TypeR started is an old press
@@ -318,15 +325,31 @@ async function start(onMouseLine, onFocusStolen, onFocusReleased) {
       }
     }
   };
+  activePollFn = poll;
+  currentIntervalMs = panelVisible ? POLL_MS : HIDDEN_POLL_MS;
   if (timer) clearInterval(timer);
-  timer = setInterval(poll, POLL_MS);
+  timer = setInterval(poll, currentIntervalMs);
   poll();
   return true;
+}
+
+function setPanelVisible(visible) {
+  const next = !!visible;
+  if (next === panelVisible) return;
+  panelVisible = next;
+  if (!timer || !activePollFn) return;
+  const desired = panelVisible ? POLL_MS : HIDDEN_POLL_MS;
+  if (desired === currentIntervalMs) return;
+  currentIntervalMs = desired;
+  clearInterval(timer);
+  timer = setInterval(activePollFn, currentIntervalMs);
+  if (panelVisible) activePollFn();
 }
 
 function stop() {
   if (timer) clearInterval(timer);
   timer = null;
+  activePollFn = null;
 }
 
 // macOS Input Monitoring as the reader last reported it (typer-keys.m)
@@ -343,6 +366,7 @@ function access() {
 async function requestFocusRelease() {
   if (!focusPath || !lastReport) return false;
   focusRequests++;
+  focusAckWatchUntil = Date.now() + 3000;
   await files.writeText(focusPath, String(Date.now()));
   return true;
 }
@@ -357,4 +381,4 @@ function diagnostics() {
   };
 }
 
-module.exports = { start, stop, access, needsPlatformPackage, diagnostics, requestFocusRelease, _internals: { parseState, createWatchdog, stateFileName, macCommands, STALE_MS, STALL_MS, RETRY_MS, MAX_ATTEMPTS, HEALTHY_MS } };
+module.exports = { start, stop, setPanelVisible, access, needsPlatformPackage, diagnostics, requestFocusRelease, _internals: { parseState, createWatchdog, stateFileName, macCommands, STALE_MS, STALL_MS, RETRY_MS, MAX_ATTEMPTS, HEALTHY_MS } };

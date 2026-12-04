@@ -41,9 +41,13 @@ const centredParagraph = (layerText, length, shape) => {
 export const atlasCompatible = (edge, baseSize, dpi) => {
   if (edge.blank || !edge.spec || !edge.spec.ranges.length) return false;
   const scale = (MEASURE_SIZE * 72) / dpi / baseSize;
+  const toPx = (scale * dpi) / 72;
   for (let i = 0; i < edge.spec.ranges.length; i++) {
-    const style = scaleStyle(edge.spec.ranges[i].textStyle, scale);
-    if (style.syntheticBold || style.syntheticItalic || (Math.abs(style.baselineShift || 0) * dpi) / 72 > 32 || (style.size * dpi) / 72 > 96) return false;
+    const raw = edge.spec.ranges[i].textStyle;
+    if (!raw) continue;
+    const size = typeof raw.size === "number" ? raw.size : 0;
+    const baseline = typeof raw.baselineShift === "number" ? raw.baselineShift : 0;
+    if (raw.syntheticBold || raw.syntheticItalic || Math.abs(baseline) * toPx > 32 || size * toPx > 96) return false;
   }
   return true;
 };

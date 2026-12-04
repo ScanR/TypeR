@@ -51,4 +51,4 @@ const TextShapeRFitPreview = ({ outerClassName, innerClassName, contentKey, styl
   );
 };
 
-export default TextShapeRFitPreview;
+export default React.memo(TextShapeRFitPreview);

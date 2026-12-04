@@ -7,6 +7,8 @@
 
 import React from "react";
 import { csInterface } from "./utils";
+import { parsePageMarker } from "./pageMarker";
+import { createPageImageLookup, getImageForPage } from "./pageImageMapping";
 
 const FROM = "TypeR Studio";
 // Pages opened in a Photoshop that had no TypeR panel open: the script still
@@ -144,6 +146,79 @@ const useStudioScript = (dispatch, getState) => {
   }, []);
 };
 
+
+/* ---- TypeR Studio's page in front leads the script ---- */
+
+// In TypeR Studio the page in front also changes without the script: its
+// pager, Page Down, a tab, a page reached on the surface of Flow. The panel
+// then goes to that page's lines: the line it was at when the page was last
+// left, or the page's first line. In Photoshop the script alone leads.
+// (Here rather than in a file of its own: a new module renames every file of
+// the build, which TypeR Studio's users would all download again.)
+
+// The page each line is on, as the text block opens them: the first page
+// until a heading names another one
+const imagesOfLines = (lines, images) => {
+  const lookup = createPageImageLookup(images);
+  let image = images[0] || null;
+  return lines.map((line) => {
+    if (line.ignore) {
+      const page = parsePageMarker(line.rawText);
+      const pageImage = page ? getImageForPage(images, page, lookup) : null;
+      if (pageImage) image = pageImage;
+    }
+    return image;
+  });
+};
+
+const fileName = (path) => String(path || "").split(/[\\/]/).pop().toLowerCase();
+
+// The line to go to when the page at `path` comes in front, and the line the
+// page left is to be remembered at: { index, left }. index is null when
+// there is nowhere to go: the page isn't one of the script's, has no line, or
+// is already the current line's. `kept` maps a page's path to its line.
+const lineForPage = ({ lines, images, currentLineIndex, path, kept }) => {
+  const none = { index: null, left: null };
+  if (!Array.isArray(lines) || !Array.isArray(images) || !images.length || !path) return none;
+  const target = images.find((image) => image.path === path) || images.find((image) => fileName(image.path || image.name) === fileName(path));
+  if (!target) return none;
+  const owners = imagesOfLines(lines, images);
+  const at = lines.findIndex((line) => line.rawIndex === currentLineIndex);
+  const current = at >= 0 ? owners[at] : null;
+  if (current === target) return none;
+  const own = lines.filter((line, index) => owners[index] === target && !line.ignore);
+  if (!own.length) return none;
+  const wanted = kept ? kept[target.path] : undefined;
+  const line = own.find((one) => one.rawIndex === wanted) || own[0];
+  return { index: line.rawIndex, left: current && at >= 0 && !lines[at].ignore ? { path: current.path, index: currentLineIndex } : null };
+};
+
+// TypeR Studio calls window.__typerWeb.showPage(path) when a page comes in
+// front. The lines are remembered for each script tab, while the panel runs.
+const useStudioPage = (dispatch, getState) => {
+  React.useEffect(() => {
+    const web = typeof window !== "undefined" ? window.__typerWeb : null;
+    if (!web) return undefined;
+    const keptByTab = {};
+    const showPage = (path) => {
+      const state = getState();
+      if (!state || !state.text) return false;
+      const tab = String(state.currentTabId || "");
+      const kept = keptByTab[tab] || (keptByTab[tab] = {});
+      const { index, left } = lineForPage({ lines: state.lines, images: state.images, currentLineIndex: state.currentLineIndex, path, kept });
+      if (index === null) return false;
+      if (left) kept[left.path] = left.index;
+      dispatch({ type: "setCurrentLineIndex", index, scroll: true });
+      return true;
+    };
+    web.showPage = showPage;
+    return () => {
+      if (web.showPage === showPage) delete web.showPage;
+    };
+  }, []);
+};
+
+
 export {
   joinPath,
   studioFolder,
@@ -153,4 +228,7 @@ export {
   studioScriptPath,
   takeStudioScript,
   useStudioScript,
+  imagesOfLines,
+  lineForPage,
+  useStudioPage,
 };

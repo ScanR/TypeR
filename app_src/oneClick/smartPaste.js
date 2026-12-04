@@ -286,6 +286,7 @@ export const prepareSmartPaste = async (request, adapter) => {
   }
   return {
     documentId: input.documentId,
+    resolution: input.resolution,
     source: input.source,
     selectionBounds: input.selectionBounds,
     pointText: !!settings.pointText,

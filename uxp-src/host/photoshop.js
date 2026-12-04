@@ -33,17 +33,41 @@ class PhotoshopError extends Error {
 // Optional timing hook for profiling (tests and development builds)
 let trace = null;
 
+const BATCH_OPTIONS = { synchronousExecution: true, immediateRedraw: false };
+
 // executeAction / executeActionGet: throws when Photoshop refuses the command
 function play(descriptor) {
   const started = trace ? Date.now() : 0;
-  const result = batchPlay([Object.assign({ _options: SILENT }, descriptor)], { synchronousExecution: true })[0];
+  const result = batchPlay([Object.assign({ _options: SILENT }, descriptor)], BATCH_OPTIONS)[0];
   if (trace) trace(descriptor, Date.now() - started);
   if (result && result._obj === "error") throw new PhotoshopError(descriptor, result);
   return result || {};
 }
 
+function playMany(descriptors) {
+  if (!descriptors || !descriptors.length) return [];
+  const started = trace ? Date.now() : 0;
+  const payload = descriptors.map((descriptor) => Object.assign({ _options: SILENT }, descriptor));
+  const results = batchPlay(payload, BATCH_OPTIONS) || [];
+  if (trace) trace({ _obj: "batch(" + descriptors.length + ")" }, Date.now() - started);
+  for (let i = 0; i < descriptors.length; i++) {
+    const result = results[i];
+    if (result && result._obj === "error") throw new PhotoshopError(descriptors[i], result);
+  }
+  return results;
+}
+
 function get(target) {
   return play({ _obj: "get", _target: target });
+}
+
+function getMany(targets) {
+  if (!targets || !targets.length) return [];
+  const started = trace ? Date.now() : 0;
+  const payload = targets.map((target) => ({ _obj: "get", _target: target, _options: SILENT }));
+  const results = batchPlay(payload, BATCH_OPTIONS) || [];
+  if (trace) trace({ _obj: "getBatch(" + targets.length + ")" }, Date.now() - started);
+  return results;
 }
 
 const TARGET_LAYER = { _ref: "layer", _enum: "ordinal", _value: "targetEnum" };
@@ -268,16 +292,31 @@ function _overrideStyleTextSize(style, size) {
   return style;
 }
 
-function _getDocumentPixelSize() {
-  const doc = get([{ _property: "width" }, TARGET_DOCUMENT]);
-  const height = get([{ _property: "height" }, TARGET_DOCUMENT]);
-  const resolution = _getDocumentResolution();
+function _getDocumentMetrics() {
+  const replies = getMany([
+    [{ _property: "width" }, TARGET_DOCUMENT],
+    [{ _property: "height" }, TARGET_DOCUMENT],
+    [{ _property: "resolution" }, TARGET_DOCUMENT],
+  ]);
+  for (let i = 0; i < replies.length; i++) {
+    if (replies[i] && replies[i]._obj === "error") throw new PhotoshopError({ _obj: "get" }, replies[i]);
+  }
+  const resolution = unitValue(replies[2] && replies[2].resolution);
   // Document width/height come back in points (distance units at 72 dpi)
   const toPixels = (value) => {
     if (value && typeof value === "object" && value._unit === "pixelsUnit") return value._value;
     return (unitValue(value) * resolution) / 72;
   };
-  return { width: toPixels(doc.width), height: toPixels(height.height) };
+  return {
+    width: toPixels(replies[0] && replies[0].width),
+    height: toPixels(replies[1] && replies[1].height),
+    resolution,
+  };
+}
+
+function _getDocumentPixelSize() {
+  const metrics = _getDocumentMetrics();
+  return { width: metrics.width, height: metrics.height };
 }
 
 function _isPunctuationOnlyText(text) {
@@ -380,8 +419,42 @@ function _setTextShapeType(type) {
   });
 }
 
+// Each way of converting, until the layer reads as converted: a way that
+// throws and one Photoshop accepts without doing anything both leave the
+// layer as it was, so only the layer itself tells (issue #221)
+function _convertUntil(ways, converted) {
+  for (let i = 0; i < ways.length; i++) {
+    try {
+      ways[i]();
+    } catch (wayError) {}
+    try {
+      if (converted()) return true;
+    } catch (readError) {}
+  }
+  return false;
+}
+
+// "paint" is the name Photoshop itself gives point text when it is read.
+// Remember which enum name worked on this Photoshop version so later calls
+// succeed on the first try instead of paying a wasted round-trip every time.
+let _preferredPointTextType = "point";
+
 function _changeToPointText() {
-  _setTextShapeType("point");
+  const first = _preferredPointTextType;
+  const second = first === "point" ? "paint" : "point";
+  const order = [first, second];
+  for (let i = 0; i < order.length; i++) {
+    try {
+      _setTextShapeType(order[i]);
+    } catch (wayError) {}
+    try {
+      if (_textLayerIsPointText()) {
+        _preferredPointTextType = order[i];
+        return true;
+      }
+    } catch (readError) {}
+  }
+  return false;
 }
 
 function _changeToBoxText() {
@@ -394,8 +467,9 @@ function _getLayerTextKey() {
 }
 
 function _layerIsTextLayer() {
-  const result = get([{ _property: "textKey" }, TARGET_LAYER]);
-  return !!result.textKey;
+  const result = get([{ _property: "layerKind" }, TARGET_LAYER]);
+  if (result && result.layerKind !== undefined) return result.layerKind === 3;
+  return !!_getLayerTextKey();
 }
 
 function _getActiveLayerId() {
@@ -416,11 +490,15 @@ function _selectLayerById(layerId) {
 
 function _selectLayersById(layerIds) {
   if (!layerIds || !layerIds.length) return;
-  for (let i = 0; i < layerIds.length; i++) {
-    const descriptor = { _obj: "select", _target: [{ _ref: "layer", _id: layerIds[i] }], makeVisible: false };
-    if (i > 0) descriptor.selectionModifier = { _enum: "selectionModifierType", _value: "addToSelection" };
-    play(descriptor);
+  if (layerIds.length === 1) {
+    play({ _obj: "select", _target: [{ _ref: "layer", _id: layerIds[0] }], makeVisible: false });
+    return;
   }
+  play({
+    _obj: "select",
+    _target: layerIds.map((id) => ({ _ref: "layer", _id: id })),
+    makeVisible: false,
+  });
 }
 
 function _textKeyIsPointText(textKey) {
@@ -449,11 +527,13 @@ function _getLayerText() {
   }
 }
 
-function _setLayerText(layerText) {
-  let isTextLayer = false;
-  try {
-    isTextLayer = _layerIsTextLayer();
-  } catch (error) {}
+function _setLayerText(layerText, knownTextLayer) {
+  let isTextLayer = !!knownTextLayer;
+  if (!isTextLayer) {
+    try {
+      isTextLayer = _layerIsTextLayer();
+    } catch (error) {}
+  }
   if (isTextLayer) {
     play({ _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject(layerText) });
   } else {
@@ -482,25 +562,29 @@ function _getDocumentResolution() {
   return unitValue(get([{ _property: "resolution" }, TARGET_DOCUMENT]).resolution);
 }
 
-function _convertPixelToPoint(value) {
-  return (parseInt(value, 10) / _getDocumentResolution()) * 72;
+function _convertPixelToPoint(value, resolution) {
+  const res = resolution > 0 ? resolution : _getDocumentResolution();
+  return (parseInt(value, 10) / res) * 72;
 }
 
-function _convertPixelToPointExact(value) {
-  return (value / _getDocumentResolution()) * 72;
+function _convertPixelToPointExact(value, resolution) {
+  const res = resolution > 0 ? resolution : _getDocumentResolution();
+  return (value / res) * 72;
 }
 
 // Span (in points) for the temporary measuring box used while re-flowing
 // box text: derived from the document size and capped in pixels, so the type
 // engine never lays out a huge box (see host.js).
-function _getMeasureBoxSpanPoints() {
+function _getMeasureBoxSpanPoints(metrics) {
   let spanPx = 20000;
+  let resolution = metrics && metrics.resolution > 0 ? metrics.resolution : 0;
   try {
-    const size = _getDocumentPixelSize();
-    const docSpanPx = 2 * Math.max(size.width, size.height);
+    const doc = metrics || _getDocumentMetrics();
+    resolution = doc.resolution;
+    const docSpanPx = 2 * Math.max(doc.width, doc.height);
     if (docSpanPx > 0 && docSpanPx < spanPx) spanPx = docSpanPx;
   } catch (spanError) {}
-  return _convertPixelToPointExact(spanPx);
+  return _convertPixelToPointExact(spanPx, resolution);
 }
 
 function _getCurrentDocumentId() {
@@ -524,13 +608,21 @@ function _layerExistsById(id) {
   }
 }
 
-function _setLayerVisibilityByIds(ids, visible) {
+function _setLayerVisibilityByIds(ids, visible, skipExistenceCheck) {
   if (!ids || !ids.length) return 0;
   const references = [];
-  for (let i = 0; i < ids.length; i++) {
-    // A cleaning layer may have been deleted while hidden: skip stale IDs
-    if (visible && !_layerExistsById(ids[i])) continue;
-    references.push({ _ref: "layer", _id: ids[i] });
+  if (visible && !skipExistenceCheck) {
+    // Batch existence checks in one call instead of one round-trip per layer
+    const replies = getMany(ids.map((id) => [{ _property: "layerID" }, { _ref: "layer", _id: id }]));
+    for (let i = 0; i < ids.length; i++) {
+      if (replies[i] && replies[i]._obj !== "error" && replies[i].layerID !== undefined) {
+        references.push({ _ref: "layer", _id: ids[i] });
+      }
+    }
+  } else {
+    for (let i = 0; i < ids.length; i++) {
+      references.push({ _ref: "layer", _id: ids[i] });
+    }
   }
   if (!references.length) return 0;
   play({ _obj: visible ? "show" : "hide", null: references });
@@ -541,37 +633,65 @@ function _getLayerPropertyByIndex(property, index) {
   return get([{ _property: property }, { _ref: "layer", _index: index }])[property];
 }
 
+// Reads a fixed list of lightweight properties for a contiguous range of layers
+// in one batchPlay call, avoiding full-layer descriptors (which drag full
+// textKey, layerEffects, smart object data, etc. for every layer).
+function _getLayerPropsBatch(indices, properties) {
+  const targets = [];
+  for (let i = 0; i < indices.length; i++) {
+    const ref = { _ref: "layer", _index: indices[i] };
+    for (let p = 0; p < properties.length; p++) {
+      targets.push([{ _property: properties[p] }, ref]);
+    }
+  }
+  return getMany(targets);
+}
+
 function _collectVisibleCleaningLayerIds() {
-  let index = integerValue(get([{ _property: "numberOfLayers" }, TARGET_DOCUMENT]).numberOfLayers);
+  const docInfo = getMany([
+    [{ _property: "numberOfLayers" }, TARGET_DOCUMENT],
+    [{ _property: "hasBackgroundLayer" }, TARGET_DOCUMENT],
+  ]);
+  const totalLayers = integerValue(docInfo[0] && docInfo[0].numberOfLayers);
   // Preserve the real background, or the bottom-most layer when the document
   // has no formal background layer, exactly as Typesetterer did.
-  const stopIndex = _documentHasBackgroundLayer() ? 0 : 1;
+  const stopIndex = docInfo[1] && docInfo[1].hasBackgroundLayer ? 0 : 1;
   const parentVisibility = [];
   const ids = [];
+  const PROPS = ["layerSection", "visible", "layerKind", "background", "adjustment", "layerID"];
+  const CHUNK = 32;
 
-  while (index > stopIndex) {
-    const layer = get([{ _ref: "layer", _index: index }]);
-    const section = layer.layerSection && layer.layerSection._value;
-    if (section === "layerSectionStart") {
-      parentVisibility.push(!!layer.visible);
-    } else if (section === "layerSectionEnd") {
-      parentVisibility.pop();
-    } else {
+  for (let start = totalLayers; start > stopIndex; start -= CHUNK) {
+    const indices = [];
+    for (let idx = start; idx > Math.max(stopIndex, start - CHUNK); idx--) indices.push(idx);
+    const replies = _getLayerPropsBatch(indices, PROPS);
+    for (let k = 0; k < indices.length; k++) {
+      const base = k * PROPS.length;
+      const secObj = replies[base] && replies[base].layerSection;
+      const section = secObj && secObj._value;
+      const visible = !!(replies[base + 1] && replies[base + 1].visible);
+      if (section === "layerSectionStart") {
+        parentVisibility.push(visible);
+        continue;
+      }
+      if (section === "layerSectionEnd") {
+        parentVisibility.pop();
+        continue;
+      }
       let parentsVisible = true;
       for (let i = 0; i < parentVisibility.length; i++) {
         parentsVisible = parentsVisible && parentVisibility[i];
       }
-      if (
-        parentsVisible &&
-        !layer.textKey &&
-        !layer.background &&
-        layer.visible &&
-        !layer.adjustment
-      ) {
-        ids.push(integerValue(layer.layerID));
+      const kind = replies[base + 2] && replies[base + 2].layerKind;
+      const isBackground = !!(replies[base + 3] && replies[base + 3].background);
+      const isAdjustment = !!(replies[base + 4] && replies[base + 4].adjustment);
+      if (parentsVisible && visible && !isBackground && !isAdjustment && kind !== 3 && kind !== 2) {
+        const idReply = replies[base + 5];
+        if (idReply && idReply._obj !== "error" && idReply.layerID !== undefined) {
+          ids.push(integerValue(idReply.layerID));
+        }
       }
     }
-    index--;
   }
   return ids;
 }
@@ -817,10 +937,21 @@ function _calculateSelectionDimensions(selection, padding, vertical) {
   };
 }
 
-function _resizeTextBoxToContent(width, currentBounds) {
-  const textParams = _getLayerText();
-  const textSize = textParams.layerText.textStyleRange[0].textStyle.size;
-  _setTextBoxSize(width, (_activeTextIsVertical() ? currentBounds.width : currentBounds.height) + textSize + 2);
+function _resizeTextBoxToContent(width, currentBounds, knownSize, knownVertical, resolution) {
+  let textSize = knownSize;
+  let vertical = knownVertical;
+  if (!(textSize > 0) || vertical === undefined) {
+    const textKey = _getLayerTextKey();
+    if (vertical === undefined) vertical = _textKeyIsVertical(textKey);
+    if (!(textSize > 0)) {
+      const textParams = textKey ? jamText.fromLayerTextObject(textKey) : null;
+      textSize = textParams && textParams.layerText && textParams.layerText.textStyleRange &&
+        textParams.layerText.textStyleRange[0] && textParams.layerText.textStyleRange[0].textStyle &&
+        textParams.layerText.textStyleRange[0].textStyle.size;
+      if (!(textSize > 0)) textSize = 12;
+    }
+  }
+  _setTextBoxSize(width, (vertical ? currentBounds.width : currentBounds.height) + textSize + 2, vertical, resolution);
 }
 
 function _positionLayerWithinSelection(selection, bounds) {
@@ -1269,16 +1400,16 @@ function _bubbleDocumentResolution() {
 
 // Photoshop 27.11 on Windows crashes on a wand click past the right or
 // bottom edge of the canvas (see host.js)
-function _checkWandPointOnCanvas(x, y) {
-  const size = _bubbleDocumentSize();
+function _checkWandPointOnCanvas(x, y, docSize) {
+  const size = docSize && docSize.width > 0 && docSize.height > 0 ? docSize : _bubbleDocumentSize();
   if (size.width > 0 && x >= size.width) throw new Error("wand point off canvas");
   if (size.height > 0 && y >= size.height) throw new Error("wand point off canvas");
 }
 
-function _magicWandAt(x, y, tolerance) {
+function _magicWandAt(x, y, tolerance, docSize) {
   const wandX = Math.max(x, 0);
   const wandY = Math.max(y, 0);
-  _checkWandPointOnCanvas(wandX, wandY);
+  _checkWandPointOnCanvas(wandX, wandY, docSize);
   play({
     _obj: "set",
     _target: [SELECTION],
@@ -1425,10 +1556,12 @@ function _probeBubble(box, sizePixels, exclude, docSize) {
   if (!box) return found;
   const others = exclude || [];
   const points = _probePoints(box, _probeMargin(isFinite(sizePixels) ? sizePixels : 20));
+  let lastLive = null;
   for (let i = 0; i < points.length; i++) {
     try {
-      _magicWandAt(points[i][0], points[i][1], _BUBBLE_WAND_TOLERANCE);
+      _magicWandAt(points[i][0], points[i][1], _BUBBLE_WAND_TOLERANCE, docSize);
       const live = _liveSelectionBounds();
+      lastLive = live;
       if (!live || !_bubbleCandidateValid(live, box, docSize, [], sizePixels)) continue;
       found.loose = _pickBubble(found.loose, _copyProbe(live, points[i][0], points[i][1]), box);
       if (others.some((other) => _containsPoint(live, other.xMid, other.yMid))) continue;
@@ -1436,9 +1569,9 @@ function _probeBubble(box, sizePixels, exclude, docSize) {
       if (found.best.whole) break;
     } catch (wandError) {}
   }
-  if (found.best && !_sameRect(found.best, _liveSelectionBounds())) {
+  if (found.best && !_sameRect(found.best, lastLive)) {
     try {
-      _magicWandAt(found.best.probeX, found.best.probeY, _BUBBLE_WAND_TOLERANCE);
+      _magicWandAt(found.best.probeX, found.best.probeY, _BUBBLE_WAND_TOLERANCE, docSize);
     } catch (rearmError) {}
   }
   return found;
@@ -1464,9 +1597,9 @@ function _openedBubble(rect, box, holes) {
 
 // The wand marquee itself must run under the text, not only its bounding
 // rectangle (see host.js). Leaves the live selection changed.
-function _wandCoversBox(probe, box) {
+function _wandCoversBox(probe, box, docSize) {
   try {
-    _magicWandAt(probe.probeX, probe.probeY, _BUBBLE_WAND_TOLERANCE);
+    _magicWandAt(probe.probeX, probe.probeY, _BUBBLE_WAND_TOLERANCE, docSize);
     _intersectSelectionWithRect(box);
     const inside = _liveSelectionBounds();
     return !!(inside && inside.width >= box.width * 0.5 && inside.height >= box.height * 0.5);
@@ -1479,7 +1612,7 @@ function _wandCoversBox(probe, box) {
 function _tightLobe(probe, lobe, box, docSize) {
   if (!lobe || !probe) return null;
   try {
-    _magicWandAt(probe.probeX, probe.probeY, _BUBBLE_WAND_TOLERANCE);
+    _magicWandAt(probe.probeX, probe.probeY, _BUBBLE_WAND_TOLERANCE, docSize);
     _intersectSelectionWithRect(lobe);
     const tight = _liveSelectionBounds();
     if (tight && _usableBubble(tight, docSize) && _containsPoint(tight, box.xMid, box.yMid, 1)) return tight;
@@ -1492,36 +1625,85 @@ function _layerLockedByDescriptor(layer) {
   return !!(locking && (locking.protectAll || locking.protectPosition));
 }
 
-// Visible text layers other than `skipIds`, with their bounds (see host.js)
-function _textNeighbours(skipIds) {
+// Visible text layers other than `skipIds`, with their bounds (see host.js).
+// Reads only lightweight properties in batched chunks instead of pulling full
+// layer descriptors (with textKey/effects/etc.) for every layer in the PSD.
+function _textNeighbours(skipIds, includeBoxes) {
   const found = [];
+  const needBoxes = includeBoxes !== false;
   try {
-    let index = integerValue(get([{ _property: "numberOfLayers" }, TARGET_DOCUMENT]).numberOfLayers);
+    const totalLayers = integerValue(get([{ _property: "numberOfLayers" }, TARGET_DOCUMENT]).numberOfLayers);
+    if (!(totalLayers > 0)) return found;
     const parents = [];
-    for (; index >= 1; index--) {
-      try {
-        const layer = get([{ _ref: "layer", _index: index }]);
-        const section = layer.layerSection && layer.layerSection._value;
+    const PROPS = ["layerSection", "visible", "layerKind", "layerID", "layerLocking"];
+    const CHUNK = 32;
+    const matched = [];
+    for (let start = totalLayers; start >= 1; start -= CHUNK) {
+      const indices = [];
+      for (let idx = start; idx >= Math.max(1, start - CHUNK + 1); idx--) indices.push(idx);
+      const replies = _getLayerPropsBatch(indices, PROPS);
+      for (let k = 0; k < indices.length; k++) {
+        const base = k * PROPS.length;
+        const secObj = replies[base] && replies[base].layerSection;
+        const section = secObj && secObj._value;
+        const visReply = replies[base + 1];
+        const kindReply = replies[base + 2];
+        const idReply = replies[base + 3];
+        const lockReply = replies[base + 4];
+        const visible = !!(visReply && visReply.visible);
+        const locked = _layerLockedByDescriptor(lockReply);
         if (section === "layerSectionStart") {
-          parents.push({ visible: !!layer.visible, locked: _layerLockedByDescriptor(layer) });
+          parents.push({ visible, locked });
           continue;
         }
         if (section === "layerSectionEnd") {
           parents.pop();
           continue;
         }
-        let shown = !!layer.visible;
-        let locked = _layerLockedByDescriptor(layer);
+        let shown = visible;
+        let effectiveLocked = locked;
         for (let i = 0; i < parents.length; i++) {
           shown = shown && parents[i].visible;
-          locked = locked || parents[i].locked;
+          effectiveLocked = effectiveLocked || parents[i].locked;
         }
-        if (!shown || !layer.textKey) continue;
-        const id = integerValue(layer.layerID);
+        if (!shown) continue;
+        // layerKind === 3 is Type layer; fall back to full descriptor only if a stub omits layerKind
+        const kind = kindReply && kindReply.layerKind;
+        if (kind !== undefined ? kind !== 3 : true) {
+          if (kind !== undefined) continue;
+          const full = get([{ _ref: "layer", _index: indices[k] }]);
+          if (!full || !full.textKey) continue;
+          const id = integerValue(full.layerID);
+          if (skipIds.indexOf(id) !== -1) continue;
+          const box = needBoxes ? _layerBoxFromDescriptor(full) : true;
+          if (box) found.push({ id, box: needBoxes ? box : null, neighbour: true, locked: effectiveLocked || _layerLockedByDescriptor(full), rect: null });
+          continue;
+        }
+        if (!idReply || idReply._obj === "error" || idReply.layerID === undefined) continue;
+        const id = integerValue(idReply.layerID);
         if (skipIds.indexOf(id) !== -1) continue;
-        const box = _layerBoxFromDescriptor(layer);
-        if (box) found.push({ id, box, neighbour: true, locked, rect: null });
-      } catch (layerError) {}
+        matched.push({ id, index: indices[k], locked: effectiveLocked });
+      }
+    }
+    if (matched.length) {
+      if (!needBoxes) {
+        for (let i = 0; i < matched.length; i++) {
+          found.push({ id: matched[i].id, box: null, neighbour: true, locked: matched[i].locked, rect: null });
+        }
+      } else {
+        // Fetch boundsNoEffects only for the visible text layers, in one batch
+        const boxReplies = getMany(matched.map((entry) => [{ _property: "boundsNoEffects" }, { _ref: "layer", _id: entry.id }]));
+        for (let i = 0; i < matched.length; i++) {
+          let box = boxReplies[i] && boxReplies[i]._obj !== "error" ? _layerBoxFromDescriptor(boxReplies[i]) : null;
+          if (!box) {
+            try {
+              const fallback = get([{ _property: "bounds" }, { _ref: "layer", _id: matched[i].id }]);
+              box = _layerBoxFromDescriptor(fallback);
+            } catch (e) {}
+          }
+          if (box) found.push({ id: matched[i].id, box, neighbour: true, locked: matched[i].locked, rect: null });
+        }
+      }
     }
   } catch (walkError) {}
   return found;
@@ -1531,31 +1713,39 @@ function _textNeighbours(skipIds) {
 // in the bubble leaves holes in the marquee and, touching the outline, cuts the
 // bubble in two.
 function _withoutLettering(fn) {
-  const ids = _textNeighbours([]).map((text) => text.id);
+  const ids = _textNeighbours([], false).map((text) => text.id);
   try {
-    _setLayerVisibilityByIds(ids, false);
+    _setLayerVisibilityByIds(ids, false, true);
   } catch (hideError) {}
   try {
     return fn();
   } finally {
     try {
-      _setLayerVisibilityByIds(ids, true);
+      // Layers were hidden synchronously inside this scope: skip per-layer existence checks
+      _setLayerVisibilityByIds(ids, true, true);
     } catch (showError) {}
   }
 }
 
 // Centres the active text layer on `rect`, fitting a box frame to it first
 // when asked (see host.js). False when the text has no visible pixels.
-function _placeLayerInRect(rect, resize, padding) {
-  if (resize && !_textLayerIsPointText()) {
-    const vertical = _activeTextIsVertical();
-    const width = _calculateSelectionDimensions(rect, padding, vertical).width;
-    _setTextBoxSize(width, (vertical ? rect.width : rect.height) * 3);
-    const measured = _currentLayerBox();
-    if (measured) {
-      let size = _currentDisplayedTextPixels();
-      if (!(size > 0)) size = 20;
-      _setTextBoxSize(width, (vertical ? measured.width : measured.height) + size + 2);
+function _placeLayerInRect(rect, resize, padding, resolution) {
+  if (resize) {
+    const textKey = _getLayerTextKey();
+    if (!_textKeyIsPointText(textKey)) {
+      const vertical = _textKeyIsVertical(textKey);
+      const res = resolution > 0 ? resolution : _bubbleDocumentResolution();
+      const width = _calculateSelectionDimensions(rect, padding, vertical).width;
+      _setTextBoxSize(width, (vertical ? rect.width : rect.height) * 3, vertical, res);
+      const measured = _currentLayerBox();
+      if (measured) {
+        let size = NaN;
+        try {
+          size = _displayedTextSize(textKey ? jamText.fromLayerTextObject(textKey) : null, res).pixels;
+        } catch (sizeError) {}
+        if (!(size > 0)) size = 20;
+        _setTextBoxSize(width, (vertical ? measured.width : measured.height) + size + 2, vertical, res);
+      }
     }
   }
   const current = _currentLayerBox();
@@ -1571,13 +1761,34 @@ function _autoCenterLayers(created, data) {
   const mode = data.autoCenter;
   const resize = !!data.resizeTextBox;
   const padding = data.padding || 0;
-  const docSize = _bubbleDocumentSize();
+  let docSize = { width: 0, height: 0 };
+  let resolution = 72;
+  try {
+    const metrics = _getDocumentMetrics();
+    docSize = { width: metrics.width, height: metrics.height };
+    if (metrics.resolution > 0) resolution = metrics.resolution;
+  } catch (sizeError) {}
   const items = [];
+  // Read each created layer's box and textKey by id in one batch (no layer switching)
+  const itemTargets = [];
+  for (let i = 0; i < created.length; i++) {
+    const ref = { _ref: "layer", _id: created[i] };
+    itemTargets.push([{ _property: "boundsNoEffects" }, ref], [{ _property: "textKey" }, ref]);
+  }
+  const itemReplies = getMany(itemTargets);
   for (let i = 0; i < created.length; i++) {
     try {
-      _selectLayerById(created[i]);
-      const box = _currentLayerBox();
-      if (box) items.push({ id: created[i], box, sizePixels: _currentDisplayedTextPixels(), rect: null, merged: null });
+      const boxReply = itemReplies[i * 2];
+      const textReply = itemReplies[i * 2 + 1];
+      const box = boxReply && boxReply._obj !== "error" ? _layerBoxFromDescriptor(boxReply) : null;
+      if (box) {
+        let sizePixels = NaN;
+        try {
+          const textKey = textReply && textReply.textKey;
+          if (textKey) sizePixels = _displayedTextSize(jamText.fromLayerTextObject(textKey), resolution).pixels;
+        } catch (sizeError) {}
+        items.push({ id: created[i], box, sizePixels, rect: null, merged: null });
+      }
     } catch (readError) {}
   }
   if (!items.length) return;
@@ -1599,10 +1810,10 @@ function _autoCenterLayers(created, data) {
       const candidates = items.filter((other, j) => j !== i && !other.rect).concat(neighbours.filter((other) => !other.rect));
       const group = [item];
       candidates.forEach((other) => {
-        if (_containsPoint(merged, other.box.xMid, other.box.yMid, 1) && _wandCoversBox(merged, other.box)) group.push(other);
+        if (_containsPoint(merged, other.box.xMid, other.box.yMid, 1) && _wandCoversBox(merged, other.box, docSize)) group.push(other);
       });
       try {
-        _magicWandAt(merged.probeX, merged.probeY, _BUBBLE_WAND_TOLERANCE);
+        _magicWandAt(merged.probeX, merged.probeY, _BUBBLE_WAND_TOLERANCE, docSize);
       } catch (rearmError) {
         continue;
       }
@@ -1626,8 +1837,8 @@ function _autoCenterLayers(created, data) {
     if (!target.rect) return;
     try {
       _selectLayerById(target.id);
-      if (target.neighbour) _placeLayerInRect(target.rect, false, 0);
-      else _placeLayerInRect(target.rect, resize, padding);
+      if (target.neighbour) _placeLayerInRect(target.rect, false, 0, resolution);
+      else _placeLayerInRect(target.rect, resize, padding, resolution);
     } catch (placeError) {}
   });
 }
@@ -1653,7 +1864,13 @@ function _autoCenterCreated(ids, data) {
 function _targetLayerEntries() {
   const targetIds = _getTargetLayerIds();
   const ids = targetIds && targetIds.length ? targetIds : [_getActiveLayerId()];
-  return ids.map((id) => {
+  if (!ids.length) return [];
+  const replies = getMany(ids.map((id) => [{ _property: "layerKind" }, { _ref: "layer", _id: id }]));
+  return ids.map((id, i) => {
+    const reply = replies[i];
+    if (reply && reply._obj !== "error" && reply.layerKind !== undefined) {
+      return { id, text: reply.layerKind === 3 };
+    }
     let text = false;
     try {
       text = !!get([{ _property: "textKey" }, { _ref: "layer", _id: id }]).textKey;
@@ -1823,28 +2040,34 @@ function _setMarkYOffset(val) {
   _setTextStyleOverride(808466488, "markYDistFromBaseline", val);
 }
 
-// True when every style range of the target layer already has this value (in
-// pixels): setting it again would only cost another full text relayout
-function _layerTextStyleAlready(key, value) {
-  try {
-    const textKey = _getLayerTextKey();
-    const ranges = textKey && textKey.textStyleRange;
-    if (!Array.isArray(ranges) || !ranges.length) return false;
-    return ranges.every((range) => {
-      const current = range.textStyle && range.textStyle[key];
-      return current && current._unit === "pixelsUnit" && Math.abs(current._value - value) < 1e-6;
-    });
-  } catch (error) {
-    return false;
-  }
+// True when every style range of `textKey` already has this value (in pixels):
+// setting it again would only cost another full text relayout.
+function _textKeyStyleAlready(textKey, key, value) {
+  const ranges = textKey && textKey.textStyleRange;
+  if (!Array.isArray(ranges) || !ranges.length) return false;
+  return ranges.every((range) => {
+    const current = range.textStyle && range.textStyle[key];
+    return current && current._unit === "pixelsUnit" && Math.abs(current._value - value) < 1e-6;
+  });
 }
 
+// A text make/set resets diacritic offsets to Photoshop's defaults (0 and 100),
+// so skip defaults entirely (saving 2 full textKey reads and 2 relayouts on
+// virtually every paste/apply). When non-default values are requested, read
+// textKey at most once.
 function _applyMiddleEast(textStyle) {
   if (!textStyle) return;
-  if (textStyle.diacXOffset != null && !_layerTextStyleAlready("diacXOffset", textStyle.diacXOffset)) {
+  const needDiac = textStyle.diacXOffset != null && textStyle.diacXOffset !== 0;
+  const needMark = textStyle.markYDistFromBaseline != null && textStyle.markYDistFromBaseline !== 100;
+  if (!needDiac && !needMark) return;
+  let textKey = null;
+  try {
+    textKey = _getLayerTextKey();
+  } catch (error) {}
+  if (needDiac && !_textKeyStyleAlready(textKey, "diacXOffset", textStyle.diacXOffset)) {
     _setDiacXOffset(textStyle.diacXOffset);
   }
-  if (textStyle.markYDistFromBaseline != null && !_layerTextStyleAlready("markYDistFromBaseline", textStyle.markYDistFromBaseline)) {
+  if (needMark && !_textKeyStyleAlready(textKey, "markYDistFromBaseline", textStyle.markYDistFromBaseline)) {
     _setMarkYOffset(textStyle.markYDistFromBaseline);
   }
 }
@@ -2006,12 +2229,14 @@ function _raiseNewTextLayer() {
   }
 }
 
-function _makeTextLayer(textProps) {
-  play({ _obj: "make", _target: [{ _ref: "textLayer" }], using: jamText.toLayerTextObject(textProps) });
-  _raiseNewTextLayer();
+function _makeTextLayer(textProps, skipRaise) {
+  const result = play({ _obj: "make", _target: [{ _ref: "textLayer" }], using: jamText.toLayerTextObject(textProps) });
+  if (!skipRaise) _raiseNewTextLayer();
+  return result;
 }
 
-function _createAndSetLayerText(data, width, height) {
+function _createAndSetLayerText(data, width, height, resolution) {
+  const res = resolution > 0 ? resolution : _getDocumentResolution();
   const style = _scaleStyleForPunctuationOnlyText(_resolveStyleSizeForDocument(_ensureStyle(data.style)), data.text);
   if (data.textSizeOverride > 0) {
     _overrideStyleTextSize(style, data.textSizeOverride);
@@ -2038,8 +2263,8 @@ function _createAndSetLayerText(data, width, height) {
       bounds: {
         top: 0,
         left: 0,
-        right: _convertPixelToPoint(vertical ? height : width),
-        bottom: _convertPixelToPoint(vertical ? width : height),
+        right: _convertPixelToPoint(vertical ? height : width, res),
+        bottom: _convertPixelToPoint(vertical ? width : height, res),
       },
     },
   ];
@@ -2064,25 +2289,32 @@ function _createAndSetLayerText(data, width, height) {
   if (data.direction && !directionBaked) {
     _applyTextDirection(data.direction);
   }
+  return {
+    vertical,
+    size: style.textProps.layerText.textStyleRange[0].textStyle.size,
+    resolution: res,
+  };
 }
 
 // Keep the requested paragraph type even when Photoshop's automatic box
 // clips or rewraps the already composed lines. Size in displayed pixels,
 // including glyph bearings/leading, then restore the original ink position.
-function _smartConvertToParagraph() {
+function _smartConvertToParagraph(opts) {
   var before = _currentLayerBox();
-  var size = _currentDisplayedTextPixels();
+  var size = opts && opts.sizePx > 0 ? opts.sizePx : _currentDisplayedTextPixels();
   if (!(size > 0)) size = 24;
+  var resolution = opts && opts.resolution > 0 ? opts.resolution : 0;
   _changeToBoxText();
   var after = _currentLayerBox();
   var enlarged = false;
+  var vertical = opts && opts.vertical !== undefined ? !!opts.vertical : false;
   if (before && after) {
     // The side the lines wrap at grows: the height of a vertical text
-    var vertical = _activeTextIsVertical();
+    if (!opts || opts.vertical === undefined) vertical = _activeTextIsVertical();
     var width = (vertical ? before.height : before.width) + size * 2;
     for (var attempt = 0; attempt < 3 &&
         (Math.abs(before.width - after.width) > 1.5 || Math.abs(before.height - after.height) > 1.5); attempt++) {
-      _setTextBoxSize(width, (vertical ? before.width : before.height) + size * 2);
+      _setTextBoxSize(width, (vertical ? before.width : before.height) + size * 2, vertical, resolution);
       after = _currentLayerBox();
       if (!after) break;
       enlarged = true;
@@ -2106,14 +2338,16 @@ function _smartConvertToParagraph() {
   if (before && !hanging && (!after || Math.abs(before.width - after.width) > 1.5 || Math.abs(before.height - after.height) > 1.5)) {
     throw new Error("Paragraph text could not preserve the composed lines");
   }
-  if (before && after && (Math.abs(before.left - after.left) > 0.01 || Math.abs(before.top - after.top) > 0.01)) {
+  if (!(opts && opts.skipRestoreMove) && before && after && (Math.abs(before.left - after.left) > 0.01 || Math.abs(before.top - after.top) > 0.01)) {
     _moveLayer(before.left - after.left, before.top - after.top);
   }
+  return after;
 }
 
-function _setTextBoxSize(width, height) {
+function _setTextBoxSize(width, height, knownVertical, resolution) {
   // The layer keeps the way it runs (see host.js)
-  const vertical = _activeTextIsVertical();
+  const vertical = knownVertical !== undefined ? !!knownVertical : _activeTextIsVertical();
+  const res = resolution > 0 ? resolution : _getDocumentResolution();
   const box = [
     {
       textType: "box",
@@ -2121,12 +2355,12 @@ function _setTextBoxSize(width, height) {
       bounds: {
         top: 0,
         left: 0,
-        right: _convertPixelToPoint(vertical ? height : width),
-        bottom: _convertPixelToPoint(vertical ? width : height),
+        right: _convertPixelToPoint(vertical ? height : width, res),
+        bottom: _convertPixelToPoint(vertical ? width : height, res),
       },
     },
   ];
-  _setLayerText({ layerText: { textShape: box } });
+  _setLayerText({ layerText: { textShape: box } }, true);
 }
 
 function _checkSelection(options) {
@@ -2201,12 +2435,20 @@ function _setActiveLayerText(payload) {
     return "";
   }
 
+  const docMetrics = _getDocumentMetrics();
+  const resolution = docMetrics.resolution;
+
   _forEachSelectedLayer(() => {
-    let oldBounds = _getCurrentTextLayerBounds();
-    const isPoint = _textLayerIsPointText();
+    const initial = getMany([
+      [{ _property: "bounds" }, TARGET_LAYER],
+      [{ _property: "textKey" }, TARGET_LAYER],
+    ]);
+    let oldBounds = (initial[0] && initial[0].bounds) ? _getBoundsFromDescriptor(initial[0].bounds) : _getCurrentTextLayerBounds();
+    const initialTextKey = initial[1] && initial[1].textKey;
+    const isPoint = _textKeyIsPointText(initialTextKey);
     const targetPoint = _resolveStylePointText(dataStyle, isPoint);
     if (isPoint) _changeToBoxText();
-    const oldTextParams = _getLayerText();
+    const oldTextParams = isPoint ? _getLayerText() : (initialTextKey ? jamText.fromLayerTextObject(initialTextKey) : _getLayerText());
     // A style-only apply has no text of its own: each layer keeps its text.
     // Each layer works on its own copy: the text ranges, the size and the
     // anti-aliasing written below must not reach the next selected layer
@@ -2281,8 +2523,8 @@ function _setActiveLayerText(payload) {
       const bounds = retainedShape.bounds;
       const currentWidth = bounds.right - bounds.left;
       const currentHeight = bounds.bottom - bounds.top;
-      const oldWidthPoints = typeof oldBounds.width === "number" ? _convertPixelToPoint(oldBounds.width) : currentWidth;
-      const oldHeightPoints = typeof oldBounds.height === "number" ? _convertPixelToPoint(oldBounds.height) : currentHeight;
+      const oldWidthPoints = typeof oldBounds.width === "number" ? _convertPixelToPoint(oldBounds.width, resolution) : currentWidth;
+      const oldHeightPoints = typeof oldBounds.height === "number" ? _convertPixelToPoint(oldBounds.height, resolution) : currentHeight;
       let targetWidth = currentWidth * widthScale;
       let targetHeight = currentHeight * widthScale;
       if (targetWidth < oldWidthPoints * widthScale) targetWidth = oldWidthPoints * widthScale;
@@ -2320,7 +2562,7 @@ function _setActiveLayerText(payload) {
     const boxShapeRef = newTextParams.layerText.textShape && newTextParams.layerText.textShape[0];
     let measureBoxBounds = null;
     if (!isPoint && boxShapeRef && boxShapeRef.bounds && dataText) {
-      const measureSpan = _getMeasureBoxSpanPoints();
+      const measureSpan = _getMeasureBoxSpanPoints(docMetrics);
       measureBoxBounds = {
         top: boxShapeRef.bounds.top || 0,
         left: boxShapeRef.bounds.left || 0,
@@ -2332,20 +2574,19 @@ function _setActiveLayerText(payload) {
     }
 
     try {
-      _setLayerText(newTextParams);
+      _setLayerText(newTextParams, true);
     } catch (setError) {
       if (!directionBaked) throw setError;
       _stripDirection(newTextParams.layerText.paragraphStyleRange);
-      _setLayerText(newTextParams);
+      _setLayerText(newTextParams, true);
       _applyTextDirection(userDirection);
     }
     _applyMiddleEast(newTextParams.layerText.textStyleRange[0].textStyle);
     if (dataStyle && dataStyle.stroke) {
       _setLayerStroke(dataStyle.stroke);
     }
-    if (targetPoint) {
-      _changeToPointText();
-    } else {
+    // A text Photoshop kept as a box gets its frame fitted like any box text
+    if (!targetPoint || !_changeToPointText()) {
       let textSize = 12;
       const styleSize = dataStyle && dataStyle.textProps.layerText.textStyleRange[0].textStyle.size;
       if (styleSize != null) {
@@ -2361,9 +2602,9 @@ function _setActiveLayerText(payload) {
           const textExtent = _getCurrentTextLayerBounds();
           if (textExtent.width > 0 && textExtent.height > 0) {
             const widthPadding = Math.max(2, textSize * 0.4);
-            boxShape.bounds.right = measureBoxBounds.left + _convertPixelToPointExact(textExtent.width) + widthPadding;
-            boxShape.bounds.bottom = measureBoxBounds.top + _convertPixelToPointExact(textExtent.height) + textSize + 2;
-            _setLayerText({ layerText: { textShape: [boxShape] } });
+            boxShape.bounds.right = measureBoxBounds.left + _convertPixelToPointExact(textExtent.width, resolution) + widthPadding;
+            boxShape.bounds.bottom = measureBoxBounds.top + _convertPixelToPointExact(textExtent.height, resolution) + textSize + 2;
+            _setLayerText({ layerText: { textShape: [boxShape] } }, true);
             boxFitted = true;
           }
         } catch (fitError) {}
@@ -2373,11 +2614,11 @@ function _setActiveLayerText(payload) {
         if (measureBoxBounds) {
           boxShape.bounds.right = measureBoxBounds.right;
           boxShape.bounds.bottom = measureBoxBounds.bottom;
-          _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } });
+          _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
         }
         const fallbackBounds = _getCurrentTextLayerBounds();
-        boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2);
-        _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } });
+        boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2, resolution);
+        _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
       }
     }
     const newBounds = _getCurrentTextLayerBounds();
@@ -2508,14 +2749,16 @@ function _createTextLayerInSelection(state) {
   const selection = _checkSelection({ adaptiveOpen: true });
   if (selection.error) return selection.error;
   const dimensions = _punctuationOnlyBoxDimensions(_calculateSelectionDimensions(selection, state.padding, _styleIsVertical(state.data.style)), state.data);
-  _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
-  let bounds = _getCurrentTextLayerBounds();
-  if (state.point) {
-    _changeToPointText();
+  const created = _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
+  // A text Photoshop kept as a box gets its frame fitted like any box text
+  let bounds;
+  if (!state.point || !_changeToPointText()) {
+    bounds = _getCurrentTextLayerBounds();
+    _resizeTextBoxToContent(dimensions.width, bounds, created.size, created.vertical, created.resolution);
+    bounds = _getCurrentTextLayerBounds();
   } else {
-    _resizeTextBoxToContent(dimensions.width, bounds);
+    bounds = _getCurrentTextLayerBounds();
   }
-  bounds = _getCurrentTextLayerBounds();
   _positionLayerWithinSelection(selection, bounds);
   if (_autoCenterEnabled(state.data)) {
     _autoCenterCreated([_safeActiveLayerId()], {
@@ -2528,21 +2771,32 @@ function _createTextLayerInSelection(state) {
 }
 
 // With the lettering hidden, the text's centre has no glyph left to land on
-function _wandBubbleOfActiveText() {
+function _wandBubbleOfActiveText(docSize) {
   const box = _currentLayerBox();
   if (!box) return;
   _withoutLettering(() => {
     try {
-      _magicWandAt(box.xMid, box.yMid, _BUBBLE_WAND_TOLERANCE);
+      _magicWandAt(box.xMid, box.yMid, _BUBBLE_WAND_TOLERANCE, docSize);
     } catch (wandError) {}
   });
 }
 
 function _alignCurrentTextLayerToSelection(state) {
-  if (!_layerIsTextLayer()) return "layer";
+  const initReplies = getMany([
+    [{ _property: "layerKind" }, TARGET_LAYER],
+    [{ _property: "layerID" }, TARGET_LAYER],
+    [{ _property: "textKey" }, TARGET_LAYER],
+    [{ _property: "boundsNoEffects" }, TARGET_LAYER],
+    [{ _property: "bounds" }, TARGET_LAYER],
+  ]);
+  const kind = initReplies[0] && initReplies[0].layerKind;
+  const textKey = initReplies[2] && initReplies[2].textKey;
+  if (kind !== undefined ? kind !== 3 : !textKey) return "layer";
+  const activeId = initReplies[1] && initReplies[1].layerID !== undefined ? integerValue(initReplies[1].layerID) : _safeActiveLayerId();
+  const currentBox = _layerBoxFromDescriptor(initReplies[3]) || _layerBoxFromDescriptor(initReplies[4]);
 
   // The chamber of a double or triple bubble the panel found for this text
-  let selection = (state.placements && state.placements["id" + _safeActiveLayerId()]) || _checkSelection({ adaptiveOpen: true, holes: [_currentLayerBox()] });
+  let selection = (state.placements && state.placements["id" + activeId]) || _checkSelection({ adaptiveOpen: true, holes: [currentBox] });
   if (selection.error) {
     if (selection.error === "noSelection") {
       _wandBubbleOfActiveText();
@@ -2550,14 +2804,20 @@ function _alignCurrentTextLayerToSelection(state) {
     }
     if (selection.error) return selection.error;
   }
-  const wasPoint = _textLayerIsPointText();
-  let bounds = _getCurrentTextLayerBounds();
+  const wasPoint = _textKeyIsPointText(textKey);
+  let bounds = (initReplies[4] && initReplies[4].bounds) ? _getBoundsFromDescriptor(initReplies[4].bounds) : _getCurrentTextLayerBounds();
 
   if (state.resize && !wasPoint) {
-    const dimensions = _calculateSelectionDimensions(selection, state.padding, _activeTextIsVertical());
-    _setTextBoxSize(dimensions.width, dimensions.height);
+    const vertical = _textKeyIsVertical(textKey);
+    const resolution = _getDocumentResolution();
+    const dimensions = _calculateSelectionDimensions(selection, state.padding, vertical);
+    _setTextBoxSize(dimensions.width, dimensions.height, vertical, resolution);
     const textBounds = _getCurrentTextLayerBounds();
-    _resizeTextBoxToContent(dimensions.width, textBounds);
+    const textParams = textKey ? jamText.fromLayerTextObject(textKey) : null;
+    const textSize = textParams && textParams.layerText && textParams.layerText.textStyleRange &&
+      textParams.layerText.textStyleRange[0] && textParams.layerText.textStyleRange[0].textStyle &&
+      textParams.layerText.textStyleRange[0].textStyle.size;
+    _resizeTextBoxToContent(dimensions.width, textBounds, textSize, vertical, resolution);
     bounds = _getCurrentTextLayerBounds();
   }
 
@@ -2565,9 +2825,6 @@ function _alignCurrentTextLayerToSelection(state) {
     _deselect();
   } catch (deselectError) {}
   _positionLayerWithinSelection(selection, bounds);
-  if (wasPoint) {
-    _changeToPointText();
-  }
   return "";
 }
 
@@ -2602,18 +2859,31 @@ function _changeActiveLayerTextSize(value) {
   let resized = 0;
   let failure = "";
   _forEachSelectedLayer(() => {
+    // Batch box + textKey + textStyle reads into one round-trip
+    const initial = getMany([
+      [{ _property: "boundsNoEffects" }, TARGET_LAYER],
+      [{ _property: "textKey" }, TARGET_LAYER],
+      [{ _property: "textStyle" }, TARGET_TEXT_LAYER],
+    ]);
     let oldBox = null;
     try {
-      oldBox = _currentLayerBox();
+      oldBox = (initial[0] && initial[0].boundsNoEffects) ? _layerBoxFromDescriptor(initial[0]) : _currentLayerBox();
     } catch (boxError) {}
-    let textParams = _getLayerText();
+    let textParams = null;
+    try {
+      const tk = initial[1] && initial[1].textKey;
+      textParams = tk ? jamText.fromLayerTextObject(tk) : null;
+    } catch (tkError) {}
     // No readable displayed size: keep the historical raw delta on the stored size
     const plan = textParams ? _textResizePlan(textParams, value, resolution) : null;
-    const sizeBefore = _readTextStyleSize();
+    const rawStyle = initial[2] && initial[2]._obj !== "error" ? initial[2].textStyle : null;
+    const sizeBefore = (rawStyle && rawStyle.size !== undefined && rawStyle.size !== null)
+      ? { value: Number(unitValue(rawStyle.size)), unit: rawStyle.size && rawStyle.size._unit ? rawStyle.size._unit : "pointsUnit" }
+      : _readTextStyleSize();
     let fast = false;
     if (!plan || plan.uniform) {
       try {
-        _resizeTextStyleFast(plan, value);
+        _resizeTextStyleFast(plan, value, sizeBefore);
         fast = true;
       } catch (fastError) {}
     }
@@ -2652,8 +2922,8 @@ function _readTextStyleSize() {
 
 // Fast path: one "set textStyle" on the whole layer, with the plan's displayed
 // values (see host.js)
-function _resizeTextStyleFast(plan, delta) {
-  const current = _readTextStyleSize();
+function _resizeTextStyleFast(plan, delta, knownCurrent) {
+  const current = knownCurrent || _readTextStyleSize();
   if (!current) throw new Error("no textStyle");
   const newSize = plan ? plan.nextShown : current.value + delta;
   if (!(newSize > 0)) throw new Error("bad size");
@@ -2723,7 +2993,7 @@ function _resizeTextRebuild(oldTextParams, plan, delta) {
   }
   const frame = _scaleTextShape(plan ? plan.frame : (oldLayerText.textShape && oldLayerText.textShape[0]), ratio);
   if (frame) newTextParams.layerText.textShape = [frame];
-  _setLayerText(newTextParams);
+  _setLayerText(newTextParams, true);
   _applyMiddleEast(ranges[0].textStyle);
   return true;
 }
@@ -2736,7 +3006,7 @@ function _fitFrameToTextSize(plan, sizeBefore, writtenRatio, typeUnit) {
   if (!frame) return;
   const params = { layerText: { textShape: [frame] } };
   if (typeUnit) params.typeUnit = typeUnit;
-  _setLayerText(params);
+  _setLayerText(params, true);
 }
 
 // Put the layer's centre back where it was before the resize
@@ -2767,31 +3037,61 @@ function invalidateFontList() {
   fontListCache = null;
 }
 
-function getActiveLayerText() {
-  if (!hasDocument()) return "";
-  // ActionManager only: the DOM collapses a multi-layer selection
-  const textKey = _getLayerTextKey();
-  if (!textKey) return "";
-  let layerId = null;
-  try {
-    layerId = _getActiveLayerId();
-  } catch (idError) {}
-  // Rendered pixel bounds let the panel calibrate its text measurements
+function _getActiveLayerTextObj(knownLayerId) {
+  if (!hasDocument()) return null;
+  // ActionManager only: batch textKey, layerID, bounds, and layerEffects into one call
+  const replies = getMany([
+    [{ _property: "textKey" }, TARGET_LAYER],
+    [{ _property: "layerID" }, TARGET_LAYER],
+    [{ _property: "bounds" }, TARGET_LAYER],
+    [{ _property: "layerEffects" }, TARGET_LAYER],
+  ]);
+  const textKey = replies[0] && replies[0]._obj !== "error" ? replies[0].textKey : null;
+  if (!textKey) return null;
+  let layerId = knownLayerId !== undefined ? knownLayerId : null;
+  if (layerId === null && replies[1] && replies[1]._obj !== "error" && replies[1].layerID !== undefined) {
+    layerId = integerValue(replies[1].layerID);
+  }
   let bounds = null;
-  try {
-    bounds = _getCurrentTextLayerBounds();
-  } catch (boundsError) {}
+  if (replies[2] && replies[2]._obj !== "error" && replies[2].bounds) {
+    try {
+      bounds = _getBoundsFromDescriptor(replies[2].bounds);
+    } catch (boundsError) {}
+  }
   let stroke = null;
   try {
-    stroke = _getLayerStroke();
-  } catch (strokeError) {}
-  return JSON.stringify({
+    const effects = replies[3] && replies[3]._obj !== "error" ? replies[3].layerEffects : null;
+    if (effects && effects.frameFX) {
+      const fx = effects.frameFX;
+      const color = fx.color || {};
+      stroke = {
+        enabled: fx.enabled !== false,
+        size: fx.size !== undefined ? Math.round(unitValue(fx.size)) : 5,
+        opacity: fx.opacity !== undefined ? Math.round(unitValue(fx.opacity)) : 100,
+        color: {
+          r: Math.round(color.red !== undefined ? color.red : (color.redFloat !== undefined ? color.redFloat * 255 : 255)),
+          g: Math.round(color.grain !== undefined ? color.grain : (color.greenFloat !== undefined ? color.greenFloat * 255 : 255)),
+          b: Math.round(color.blue !== undefined ? color.blue : (color.blueFloat !== undefined ? color.blueFloat * 255 : 255)),
+        },
+      };
+    }
+  } catch (strokeError) {
+    try {
+      stroke = _getLayerStroke();
+    } catch (fallbackStrokeError) {}
+  }
+  return {
     layerId,
     bounds,
     textType: _textKeyIsPointText(textKey) ? "point" : "paragraph",
     textProps: jamText.fromLayerTextObject(textKey),
     stroke,
-  });
+  };
+}
+
+function getActiveLayerText() {
+  const obj = _getActiveLayerTextObj();
+  return obj ? JSON.stringify(obj) : "";
 }
 
 // Converting box text to point text makes Photoshop materialize its
@@ -3081,22 +3381,33 @@ function _setSelectedTextLayers(data) {
     if (!isNaN(restoreId)) restoreIds.push(restoreId);
   }
 
-  // Validate every target before changing any layer
+  // Validate every target in one batched batchPlay by layer id (no layer switching)
+  const validTargets = [];
+  const parsedIds = [];
   for (let validateIndex = 0; validateIndex < items.length; validateIndex++) {
     const validateId = parseInt(items[validateIndex].layerId, 10);
     if (isNaN(validateId)) {
       result = "layer";
       break;
     }
-    try {
-      _selectLayerById(validateId);
-      if (!_layerIsTextLayer() || _activeLayerAllLocked()) {
+    parsedIds.push(validateId);
+    const ref = { _ref: "layer", _id: validateId };
+    validTargets.push([{ _property: "layerKind" }, ref], [{ _property: "layerLocking" }, ref]);
+  }
+  if (!result) {
+    const replies = getMany(validTargets);
+    for (let i = 0; i < parsedIds.length; i++) {
+      const kindReply = replies[i * 2];
+      const lockReply = replies[i * 2 + 1];
+      if (!kindReply || kindReply._obj === "error") {
+        result = "scriptError: " + ((kindReply && kindReply.message) || "layer not found");
+        break;
+      }
+      const locking = lockReply && lockReply._obj !== "error" ? lockReply.layerLocking : null;
+      if (kindReply.layerKind !== 3 || (locking && locking.protectAll)) {
         result = "layer";
         break;
       }
-    } catch (validateError) {
-      result = "scriptError: " + (validateError && validateError.message ? validateError.message : validateError);
-      break;
     }
   }
 
@@ -3110,17 +3421,9 @@ function _setSelectedTextLayers(data) {
   }
 
   for (let i = 0; i < items.length; i++) {
-    const layerId = parseInt(items[i].layerId, 10);
-    if (isNaN(layerId)) {
-      result = "layer";
-      break;
-    }
+    const layerId = parsedIds[i];
     try {
       _selectLayerById(layerId);
-      if (!_layerIsTextLayer()) {
-        result = "layer";
-        break;
-      }
       const applyResult = _setActiveLayerText(items[i]);
       if (applyResult) {
         result = applyResult;
@@ -3235,23 +3538,49 @@ function _layerStackIndex(id) {
 function _alignReadOutline(probed) {
   const bounds = _liveSelectionBounds();
   if (!bounds) return null;
-  play({ _obj: "make", _target: [{ _ref: "path" }], from: SELECTION, tolerance: px(2) });
-  const path = get([{ _ref: "path", _property: "workPath" }]);
+  const replies = playMany([
+    { _obj: "make", _target: [{ _ref: "path" }], from: SELECTION, tolerance: px(2) },
+    { _obj: "get", _target: [{ _ref: "path", _property: "workPath" }] },
+  ]);
+  const path = replies[1];
   if (!path || !path.pathContents) return null;
   return { selectionBounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom }, rawPath: path, textIds: [], probed: !!probed };
 }
 
 function _alignCaptureRun() {
-  const docSize = _bubbleDocumentSize();
+  const metrics = _getDocumentMetrics();
+  const docSize = { width: metrics.width, height: metrics.height };
+  const resolution = metrics.resolution > 0 ? metrics.resolution : 72;
   const entries = _targetLayerEntries();
   const ids = entries.map((entry) => entry.id);
+  const textEntries = entries.filter((entry) => entry.text);
   const texts = [];
-  entries.forEach((entry) => {
-    if (!entry.text) return;
-    _selectLayerById(entry.id);
-    const box = _currentLayerBox();
-    if (box) texts.push({ id: entry.id, index: _layerStackIndex(entry.id), box, sizePixels: _currentDisplayedTextPixels() });
-  });
+  if (textEntries.length) {
+    // Batch all selected text layer metadata reads by id (no layer switching)
+    const targets = [];
+    for (let i = 0; i < textEntries.length; i++) {
+      const ref = { _ref: "layer", _id: textEntries[i].id };
+      targets.push(
+        [{ _property: "boundsNoEffects" }, ref],
+        [{ _property: "itemIndex" }, ref],
+        [{ _property: "textKey" }, ref]
+      );
+    }
+    const replies = getMany(targets);
+    for (let i = 0; i < textEntries.length; i++) {
+      const boxReply = replies[i * 3];
+      const idxReply = replies[i * 3 + 1];
+      const tkReply = replies[i * 3 + 2];
+      const box = boxReply && boxReply._obj !== "error" ? _layerBoxFromDescriptor(boxReply) : null;
+      if (!box) continue;
+      const index = idxReply && idxReply._obj !== "error" && idxReply.itemIndex !== undefined ? integerValue(idxReply.itemIndex) : 0;
+      let sizePixels = NaN;
+      try {
+        if (tkReply && tkReply.textKey) sizePixels = _displayedTextSize(jamText.fromLayerTextObject(tkReply.textKey), resolution).pixels;
+      } catch (sizeError) {}
+      texts.push({ id: textEntries[i].id, index, box, sizePixels });
+    }
+  }
   const bubbles = [];
   if (_liveSelectionBounds()) {
     const outline = _alignReadOutline();
@@ -3278,13 +3607,11 @@ function _alignCaptureRun() {
       });
     });
   }
-  if (ids.length > 1) _selectLayersById(ids);
-  else if (ids.length) _selectLayerById(ids[0]);
   return {
     documentId: activeDocument().id,
     width: docSize.width,
     height: docSize.height,
-    resolution: _bubbleDocumentResolution(),
+    resolution,
     texts,
     bubbles,
   };
@@ -3547,94 +3874,175 @@ async function getActiveLayerBubbleShape(data) {
   return JSON.stringify({ scan: result.scan || "legacy", bounds: result.bounds, rows: result.rows, fallback: result.fallback });
 }
 
-function getSelectedTextLayers() {
-  if (!hasDocument()) return JSON.stringify({ error: "doc" });
+function _getSelectedTextLayersObj(knownIds) {
+  if (!hasDocument()) return { error: "doc" };
   const layers = [];
-  const ids = _getTargetLayerIds();
-  const references = ids ? ids.map((id) => ({ _ref: "layer", _id: id })) : [TARGET_LAYER];
-  for (let j = 0; j < references.length; j++) {
-    try {
-      // Per-property gets: the full layer descriptor drags the whole text
-      // descriptor along for every selected layer
-      if (get([{ _property: "layerKind" }, references[j]]).layerKind !== 3) continue;
-      layers.push({ id: integerValue(get([{ _property: "layerID" }, references[j]]).layerID) });
-    } catch (layerError) {}
+  const ids = knownIds !== undefined ? knownIds : _getTargetLayerIds();
+  if (ids && ids.length) {
+    const replies = getMany(ids.map((id) => [{ _property: "layerKind" }, { _ref: "layer", _id: id }]));
+    for (let j = 0; j < ids.length; j++) {
+      if (replies[j] && replies[j]._obj !== "error" && replies[j].layerKind === 3) {
+        layers.push({ id: ids[j] });
+      }
+    }
+  } else if (!ids) {
+    const replies = getMany([
+      [{ _property: "layerKind" }, TARGET_LAYER],
+      [{ _property: "layerID" }, TARGET_LAYER],
+    ]);
+    if (replies[0] && replies[0]._obj !== "error" && replies[0].layerKind === 3 &&
+        replies[1] && replies[1]._obj !== "error" && replies[1].layerID !== undefined) {
+      layers.push({ id: integerValue(replies[1].layerID) });
+    }
   }
-  return JSON.stringify({ layers });
+  return { layers };
+}
+
+function getSelectedTextLayers() {
+  return JSON.stringify(_getSelectedTextLayersObj());
+}
+
+function _getActiveLayerTextIfChangedObj(data, preloaded) {
+  if (!hasDocument()) {
+    return { error: "layer", signature: "" };
+  }
+  let kind;
+  let layerId = null;
+  let historyIndex = null;
+  if (preloaded) {
+    kind = preloaded.kind;
+    layerId = preloaded.layerId;
+    historyIndex = preloaded.historyIndex;
+  } else {
+    const replies = getMany([
+      [{ _property: "layerKind" }, TARGET_LAYER],
+      [{ _property: "layerID" }, TARGET_LAYER],
+      [{ _property: "itemIndex" }, { _ref: "historyState", _enum: "ordinal", _value: "targetEnum" }],
+    ]);
+    kind = replies[0] && replies[0]._obj !== "error" ? replies[0].layerKind : undefined;
+    if (replies[1] && replies[1]._obj !== "error" && replies[1].layerID !== undefined) {
+      layerId = integerValue(replies[1].layerID);
+    }
+    if (replies[2] && replies[2]._obj !== "error" && replies[2].itemIndex !== undefined) {
+      historyIndex = integerValue(replies[2].itemIndex) - 1;
+    }
+  }
+  const isText = kind !== undefined ? kind === 3 : _layerIsTextLayer();
+  if (!isText) {
+    return { error: "layer", signature: "" };
+  }
+  const signature = String(layerId) + ":" + String(historyIndex);
+  if (layerId !== null && historyIndex !== null && data && data.signature === signature) {
+    return { unchanged: true, signature };
+  }
+  const snapshot = _getActiveLayerTextObj(layerId);
+  if (!snapshot) return { error: "layer", signature };
+  snapshot.signature = signature;
+  return snapshot;
 }
 
 function getActiveLayerTextIfChanged(data) {
-  if (!hasDocument() || !_layerIsTextLayer()) {
-    return JSON.stringify({ error: "layer", signature: "" });
-  }
-  let layerId = null;
-  let historyIndex = null;
-  try {
-    layerId = _getActiveLayerId();
-  } catch (layerError) {}
-  try {
-    historyIndex = _getActiveHistoryIndex();
-  } catch (historyError) {}
-  const signature = String(layerId) + ":" + String(historyIndex);
-  if (layerId !== null && historyIndex !== null && data && data.signature === signature) {
-    return JSON.stringify({ unchanged: true, signature });
-  }
-  let snapshot = null;
-  try {
-    snapshot = JSON.parse(getActiveLayerText());
-  } catch (snapshotError) {}
-  if (!snapshot) return JSON.stringify({ error: "layer", signature });
-  snapshot.signature = signature;
-  return JSON.stringify(snapshot);
+  return JSON.stringify(_getActiveLayerTextIfChangedObj(data));
 }
 
 // Geometry-only acknowledgement for Photoshop 'move' events: no text read
 function getActiveTextLayerGeometry() {
   if (!hasDocument()) return JSON.stringify({ error: "layer", signature: "" });
-  let layerId = null;
-  let historyIndex = null;
+  const replies = getMany([
+    [{ _property: "layerID" }, TARGET_LAYER],
+    [{ _property: "itemIndex" }, { _ref: "historyState", _enum: "ordinal", _value: "targetEnum" }],
+    [{ _property: "bounds" }, TARGET_LAYER],
+  ]);
+  const layerId = replies[0] && replies[0]._obj !== "error" && replies[0].layerID !== undefined ? integerValue(replies[0].layerID) : null;
+  const historyIndex = replies[1] && replies[1]._obj !== "error" && replies[1].itemIndex !== undefined ? integerValue(replies[1].itemIndex) - 1 : null;
   let bounds = null;
-  try {
-    layerId = _getActiveLayerId();
-  } catch (layerError) {}
-  try {
-    historyIndex = _getActiveHistoryIndex();
-  } catch (historyError) {}
-  try {
-    bounds = _getCurrentTextLayerBounds();
-  } catch (boundsError) {}
+  if (replies[2] && replies[2]._obj !== "error" && replies[2].bounds) {
+    try {
+      bounds = _getBoundsFromDescriptor(replies[2].bounds);
+    } catch (boundsError) {}
+  }
   if (layerId === null || !bounds) return JSON.stringify({ error: "layer", signature: "" });
   return JSON.stringify({ layerId, bounds, signature: String(layerId) + ":" + String(historyIndex) });
 }
 
-function getTypeRSelectionSnapshot() {
+function _parseTargetLayerIdsFromReply(reply) {
+  if (!reply || reply._obj === "error" || !Array.isArray(reply.targetLayersIDs)) return null;
+  const ids = [];
+  for (let i = 0; i < reply.targetLayersIDs.length; i++) {
+    const item = reply.targetLayersIDs[i];
+    const id = typeof item === "number" ? item : (item && item._id);
+    if (typeof id === "number") ids.push(id);
+  }
+  return ids;
+}
+
+function _getTypeRSelectionSnapshotObj() {
+  if (!hasDocument()) return { selection: null, layers: [] };
+  const replies = getMany([
+    [{ _property: "selection" }, TARGET_DOCUMENT],
+    [{ _property: "targetLayersIDs" }, TARGET_DOCUMENT],
+  ]);
   let selection = null;
-  let selectedLayers = { layers: [] };
-  try {
-    selection = JSON.parse(getCurrentSelection());
-  } catch (selectionError) {}
-  try {
-    selectedLayers = JSON.parse(getSelectedTextLayers()) || selectedLayers;
-  } catch (layersError) {}
-  return JSON.stringify({
-    selection: selection && !selection.error ? selection : null,
+  if (replies[0] && replies[0]._obj !== "error" && replies[0].selection) {
+    try {
+      selection = _getBoundsFromDescriptor(replies[0].selection);
+    } catch (e) {}
+  }
+  const targetIds = _parseTargetLayerIdsFromReply(replies[1]);
+  const selectedLayers = _getSelectedTextLayersObj(targetIds);
+  return {
+    selection,
     layers: selectedLayers.layers || [],
-  });
+  };
+}
+
+function getTypeRSelectionSnapshot() {
+  return JSON.stringify(_getTypeRSelectionSnapshotObj());
 }
 
 function getTypeRPanelSnapshot(data) {
+  if (!hasDocument()) {
+    return JSON.stringify({ activeLayer: { error: "layer", signature: "" }, selection: null, layers: [] });
+  }
+  // Batch all lightweight header queries in a single batchPlay call
+  const replies = getMany([
+    [{ _property: "layerKind" }, TARGET_LAYER],
+    [{ _property: "layerID" }, TARGET_LAYER],
+    [{ _property: "itemIndex" }, { _ref: "historyState", _enum: "ordinal", _value: "targetEnum" }],
+    [{ _property: "selection" }, TARGET_DOCUMENT],
+    [{ _property: "targetLayersIDs" }, TARGET_DOCUMENT],
+  ]);
+  const preloaded = {
+    kind: replies[0] && replies[0]._obj !== "error" ? replies[0].layerKind : undefined,
+    layerId: replies[1] && replies[1]._obj !== "error" && replies[1].layerID !== undefined ? integerValue(replies[1].layerID) : null,
+    historyIndex: replies[2] && replies[2]._obj !== "error" && replies[2].itemIndex !== undefined ? integerValue(replies[2].itemIndex) - 1 : null,
+  };
   let activeLayer = null;
-  let selectionSnapshot = { selection: null, layers: [] };
   try {
-    activeLayer = JSON.parse(getActiveLayerTextIfChanged(data || {}));
+    activeLayer = _getActiveLayerTextIfChangedObj(data || {}, preloaded);
   } catch (activeLayerError) {}
+  let selection = null;
+  if (replies[3] && replies[3]._obj !== "error" && replies[3].selection) {
+    try {
+      selection = _getBoundsFromDescriptor(replies[3].selection);
+    } catch (e) {}
+  }
+  let layers = [];
   try {
-    selectionSnapshot = JSON.parse(getTypeRSelectionSnapshot()) || selectionSnapshot;
-  } catch (selectionSnapshotError) {}
+    const targetIds = _parseTargetLayerIdsFromReply(replies[4]);
+    // Common single-layer case: we already have active layer's kind and ID
+    if (targetIds && targetIds.length === 1 && preloaded.layerId !== null && targetIds[0] === preloaded.layerId && preloaded.kind !== undefined) {
+      layers = preloaded.kind === 3 ? [{ id: preloaded.layerId }] : [];
+    } else if (!targetIds && preloaded.layerId !== null && preloaded.kind !== undefined) {
+      layers = preloaded.kind === 3 ? [{ id: preloaded.layerId }] : [];
+    } else {
+      layers = _getSelectedTextLayersObj(targetIds).layers || [];
+    }
+  } catch (layersError) {}
   return JSON.stringify({
     activeLayer,
-    selection: selectionSnapshot.selection,
-    layers: selectionSnapshot.layers || [],
+    selection,
+    layers,
   });
 }
 
@@ -3686,7 +4094,7 @@ async function deselectDocumentSelection() {
 }
 
 function _getActiveHistoryIndex() {
-  const descriptor = get([{ _ref: "historyState", _enum: "ordinal", _value: "targetEnum" }]);
+  const descriptor = get([{ _property: "itemIndex" }, { _ref: "historyState", _enum: "ordinal", _value: "targetEnum" }]);
   return integerValue(descriptor.itemIndex) - 1;
 }
 
@@ -3984,9 +4392,8 @@ function _createTextLayersInStoredSelections(state) {
       let bounds = _getCurrentTextLayerBounds();
       const pointModes = state.data.pointModes || [];
       const pointText = pointModes[i] === undefined ? state.point : !!pointModes[i];
-      if (pointText) {
-        _changeToPointText();
-      } else {
+      // A text Photoshop kept as a box gets its frame fitted like any box text
+      if (!pointText || !_changeToPointText()) {
         _resizeTextBoxToContent(dimensions.width, bounds);
       }
       bounds = _getCurrentTextLayerBounds();
@@ -4281,10 +4688,10 @@ module.exports = {
   // internals, for tests
   setTrace: (fn) => { trace = fn || null; },
   _internals: {
-    play, get, modal, suspendHistory, jamText, PhotoshopError, _hostState, _getLayerStroke, _getLayerText, _setTextContentsOnly,
+    play, playMany, get, getMany, modal, suspendHistory, jamText, PhotoshopError, _hostState, _getLayerStroke, _getLayerText, _setTextContentsOnly, _getDocumentMetrics,
     // smart paste (uxp-src/host/smartPaste.js)
-    _smartConvertToParagraph, _makeTextLayer, _applyMiddleEast, _changeToBoxText, _changeToPointText, _setLayerStroke, _getActiveLayerId,
-    _layerIsTextLayer, _getTextLayerSize, _getTextLayerUnit, _getFontList,
+    _smartConvertToParagraph, _makeTextLayer, _applyMiddleEast, _restoreMiddleEastOffsets, _changeToBoxText, _changeToPointText, _setLayerStroke, _getActiveLayerId,
+    _layerIsTextLayer, _getLayerTextKey, _getTextLayerSize, _getTextLayerUnit, _getFontList,
     _getCurrentTextLayerBounds, _getCurrentSelectionBounds, _getActiveHistoryIndex,
     // pure helpers, compared with host.js by scripts/testUxpHost.js
     _getHostDefaultStyle, _getHostDefaultStroke, _ensureStyle, _overrideStyleTextSize, _scaleTextStyleRanges, _resolveStylePointText,

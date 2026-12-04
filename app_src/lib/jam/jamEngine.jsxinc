@@ -278,11 +278,18 @@ if (typeof jamEngine !== 'object')
          * @example
          * var smallestHashValue = jamEngine.<strong>uniIdStrToId</strong> ("'    '");  // -> 0x20202020
          */
+        var uniIdStrCache = {};
+        var typeIdToCharCache = {};
+        var typeIdToStringCache = {};
         jamEngine.uniIdStrToId = function (uniIdStr)
         {
             var id = 0;
             if (typeof uniIdStr === 'string')
             {
+                if (uniIdStrCache.hasOwnProperty (uniIdStr))
+                {
+                    return uniIdStrCache[uniIdStr];
+                }
                 if ((uniIdStr.length === (1 + 4 + 1)) && (uniIdStr.charAt (0) === "'") && (uniIdStr.charAt (5) === "'"))
                 {
                     // Predefined ID
@@ -293,6 +300,7 @@ if (typeof jamEngine !== 'object')
                     // Predefined or runtime ID
                     id = app.stringIDToTypeID (uniIdStr);
                 }
+                uniIdStrCache[uniIdStr] = id;
             }
             return id;
         };
@@ -1120,6 +1128,26 @@ if (typeof jamEngine !== 'object')
             }
         };
         //
+        function cachedTypeIdToString (id)
+        {
+            if (typeIdToStringCache.hasOwnProperty (id))
+            {
+                return typeIdToStringCache[id];
+            }
+            var str = app.typeIDToStringID (id);
+            typeIdToStringCache[id] = str;
+            return str;
+        }
+        function cachedTypeIdToChar (id)
+        {
+            if (typeIdToCharCache.hasOwnProperty (id))
+            {
+                return typeIdToCharCache[id];
+            }
+            var ch = app.typeIDToCharID (id);
+            typeIdToCharCache[id] = ch;
+            return ch;
+        }
         function getFromId (context, parentContext)
         {
             var uniIdStr;
@@ -1128,12 +1156,12 @@ if (typeof jamEngine !== 'object')
             if (id < smallestHashValue)
             {
                 // Runtime ID
-                uniIdStr = app.typeIDToStringID (id);
+                uniIdStr = cachedTypeIdToString (id);
             }
             else
             {
                 // Predefined ID
-                uniIdStr = "'" + app.typeIDToCharID (id) + "'";
+                uniIdStr = "'" + cachedTypeIdToChar (id) + "'";
                 if (that.meaningfulIds)
                 {
                     // Meaningful ID string preferred if available
@@ -1190,7 +1218,7 @@ if (typeof jamEngine !== 'object')
                     }
                     else
                     {
-                        var stringIDStr = app.typeIDToStringID (id);
+                        var stringIDStr = cachedTypeIdToString (id);
                         if (stringIDStr !== "")
                         {
                             uniIdStr = stringIDStr;
@@ -1616,10 +1644,15 @@ if (typeof jamEngine !== 'object')
          *     }
          * );
          */
-        jamEngine.jsonPlay = function (eventUniIdStr, descriptorObj, displayDialogs)
+        jamEngine.jsonPlay = function (eventUniIdStr, descriptorObj, displayDialogs, skipResult)
         {
             var eventId = this.uniIdStrToId (eventUniIdStr);
             var desc = this.jsonToActionDescriptor (descriptorObj);
+            if (skipResult)
+            {
+                app.executeAction (eventId, desc, displayDialogs || this.displayDialogs);
+                return null;
+            }
             var parentContext;
             if (eventId === getEventId)
             {
@@ -1885,9 +1918,10 @@ if (typeof jamEngine !== 'object')
          *     return jamEngine.<strong>simplifyObject</strong> (layerEffectsObject);
          * };
          */
-        jamEngine.simplifyObject = function (object, hookFunction)
+        jamEngine.simplifyObject = function (object, hookFunction, alreadyNormalized)
         {
-            return simplifyDesc ((this.normalizeJsonItem (object, { meaningfulIds: true, parseFriendly: true }))[1][1], hookFunction);
+            var normalized = alreadyNormalized ? object : this.normalizeJsonItem (object, { meaningfulIds: true, parseFriendly: true });
+            return simplifyDesc (normalized[1][1], hookFunction);
         };
         //
         /**

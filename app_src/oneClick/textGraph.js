@@ -12,25 +12,17 @@ import { breaksAt, hasWideLetter, isSquareLetter, charactersOf } from "./cjk";
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 // Interned measuring keys: long serialized styles become short ids
-let identityBuckets = {};
-let identityCount = 0;
+let identityMap = new Map();
 let identitySerial = 0;
 const internKey = (value) => {
   const text = String(value);
-  const bucketKey = "l" + text.length;
-  let bucket = identityBuckets[bucketKey];
-  if (bucket) {
-    for (let i = 0; i < bucket.length; i++) if (bucket[i].value === text) return bucket[i].key;
+  const existing = identityMap.get(text);
+  if (existing !== undefined) return existing;
+  if (identityMap.size >= 32768) {
+    identityMap.clear();
   }
-  if (identityCount >= 32768) {
-    identityBuckets = {};
-    identityCount = 0;
-    bucket = null;
-  }
-  if (!bucket) bucket = identityBuckets[bucketKey] = [];
   const key = "k" + ++identitySerial;
-  bucket.push({ value: text, key });
-  identityCount++;
+  identityMap.set(text, key);
   return key;
 };
 
@@ -509,12 +501,21 @@ const THIN_LETTERS = "\u4e00\u4e8c\u4e09\u4e28\u4e36\u4e3f\u4e59\u4e85\u3005\u30
 // square advances by (wides: { style, one, two }). A style of Latin words
 // alone gets none: its font may have no such character.
 export const probesForGraph = (graph) => {
+  if (graph._probesCache) return graph._probesCache;
   const keys = {};
+  const seenStyles = {};
   const probes = [];
   const spaces = [];
   const wides = [];
   const tight = hasTightBreaks(graph);
+  const characters = tight ? charactersOf(graph.source) : null;
+  const styleKeys = graph.styles._keys;
   for (let i = 0; i < graph.styles.length; i++) {
+    const styleKey = styleKeys && styleKeys[i];
+    if (styleKey) {
+      if (seenStyles[styleKey]) continue;
+      seenStyles[styleKey] = true;
+    }
     const probe = { text: "x", indices: [i] };
     lineSpec(probe, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
     if (keys[probe.key]) continue;
@@ -528,10 +529,9 @@ export const probesForGraph = (graph) => {
     // (not "一"), or the first one
     let letter = "";
     let any = "";
-    const style = graph.styles._keys[i];
-    const characters = charactersOf(graph.source);
+    const style = styleKeys[i];
     for (let c = 0, at = 0; c < characters.length; at += characters[c].length, c++) {
-      if (graph.styles._keys[at] !== style || !isSquareLetter(characters[c])) continue;
+      if (styleKeys[at] !== style || !isSquareLetter(characters[c])) continue;
       if (!any) any = characters[c];
       if (THIN_LETTERS.indexOf(characters[c]) < 0) {
         letter = characters[c];
@@ -551,7 +551,9 @@ export const probesForGraph = (graph) => {
     lineSpec(two, graph.styles, graph.baseSize, graph.dpi, graph.paragraph, []);
     wides.push({ style, one, two });
   }
-  return { probes, spaces, wides };
+  const result = { probes, spaces, wides };
+  graph._probesCache = result;
+  return result;
 };
 
 // The chosen lines as Photoshop text parameters: point text, centred on the

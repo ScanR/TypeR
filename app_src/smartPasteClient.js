@@ -85,10 +85,17 @@ let hyphenationMemo = null;
 const hyphenationFor = (state) => {
   const mode = state.smartPasteHyphenation || "auto";
   const ui = uiLanguage(state);
-  const text = (state.lines || []).map((line) => line.text).join("\n");
-  if (hyphenationMemo && hyphenationMemo.mode === mode && hyphenationMemo.ui === ui && hyphenationMemo.text === text) return hyphenationMemo.language;
+  const lines = state.lines || [];
+  if (hyphenationMemo && hyphenationMemo.mode === mode && hyphenationMemo.ui === ui && hyphenationMemo.lines === lines) {
+    return hyphenationMemo.language;
+  }
+  const text = lines.map((line) => line.text).join("\n");
+  if (hyphenationMemo && hyphenationMemo.mode === mode && hyphenationMemo.ui === ui && hyphenationMemo.text === text) {
+    hyphenationMemo.lines = lines;
+    return hyphenationMemo.language;
+  }
   const language = resolveHyphenationLanguage(mode, ui, text);
-  hyphenationMemo = { mode, ui, text, language };
+  hyphenationMemo = { mode, ui, lines, text, language };
   return language;
 };
 
@@ -263,6 +270,8 @@ export const runSmartPaste = async (request) => {
     rememberPasteTargets(prepared.documentId, done.layerIds, prepared.sessions.map((session) => session.text.target || null));
     return {
       ok: true,
+      documentId: prepared.documentId,
+      resolution: prepared.resolution,
       consumed: prepared.consumed,
       layerIds: done.layerIds,
       history: done.history,
@@ -430,6 +439,8 @@ export const replaySelection = async (trigger, dispatch) => {
 // click cannot be selected again: the user clicks once more).
 export const imposeSampleAll = async (trigger, dispatch) => {
   if (!trigger || trigger.source !== "wand") return "ok";
+  // Photoshop's own set-selection descriptor already confirmed Sample All Layers was on
+  if (trigger.options && trigger.options.merged === true) return "ok";
   const sample = safeJsonParse(await evalHost("ensureWandSampleAll()", 15000), {});
   const madeWithout = sample.wasOff === true || !!(trigger.options && trigger.options.merged === false);
   if (!madeWithout) return "ok";
@@ -518,7 +529,13 @@ export const rememberSinglePaste = (built, result, trigger) => {
   // one, elsewhere on the page, is another text, not a second click
   if (result.open) return;
   if (!result.history || result.history.before == null || result.history.after == null || !result.selectionBounds) return;
-  lastSingle = { ...result.history, selectionBounds: result.selectionBounds, trigger, lineIndex: built.lineIndexes[0] };
+  lastSingle = {
+    ...result.history,
+    selectionBounds: result.selectionBounds,
+    resolution: result.resolution > 0 ? result.resolution : null,
+    trigger,
+    lineIndex: built.lineIndexes[0],
+  };
 };
 
 // Undoing that paste, where a second click would have split the bubble, is
@@ -544,12 +561,28 @@ export const splitCandidate = (record, snapshot, bounds) => {
   return sameBounds(bounds, record.selectionBounds) ? record : null;
 };
 
+const clickOutsideBounds = (trigger, bounds, resolution) => {
+  if (!trigger || !bounds || typeof trigger.x !== "number" || typeof trigger.y !== "number") return false;
+  let x = trigger.x;
+  let y = trigger.y;
+  if (trigger.unit === "distanceUnit") {
+    if (!(resolution > 0)) return false;
+    x = (x * resolution) / 72;
+    y = (y * resolution) / 72;
+  }
+  const margin = 8;
+  return x < bounds.left - margin || x > bounds.right + margin || y < bounds.top - margin || y > bounds.bottom + margin;
+};
+
 // Null when the click is not a second click; true or false otherwise
-const splitAgain = async (getState, dispatch, trigger) => {
+const splitAgain = async (getState, dispatch, trigger, preloadedSnapshot) => {
   const record = lastSingle;
   lastSingle = null;
   if (!record || !trigger || trigger.source !== "wand") return null;
-  const snapshot = await getHistorySnapshot();
+  // Fast path: clicking another bubble outside the previous bubble's bounds
+  // cannot be a second click on the same bubble (saves 2–3 host round-trips!)
+  if (clickOutsideBounds(trigger, record.selectionBounds, record.resolution)) return null;
+  const snapshot = preloadedSnapshot || (await getHistorySnapshot());
   const probe = safeJsonParse(await evalHost("smartPasteSelectionProbe()", 15000), {});
   if (!splitCandidate(record, snapshot, probe.bounds)) return null;
   // Back before the one-line paste: its selection is the bubble again
@@ -590,8 +623,12 @@ export const smartPasteInSelection = async (getState, dispatch, options = {}) =>
   if (busy) return false;
   busy = true;
   try {
-    if (!isUxp()) await syncPasteHistory(getState, dispatch);
-    const split = await splitAgain(getState, dispatch, options.trigger);
+    let syncedSnapshot = null;
+    if (!isUxp()) {
+      syncedSnapshot = await getHistorySnapshot();
+      applyHistorySnapshot(syncedSnapshot, getState, dispatch);
+    }
+    const split = await splitAgain(getState, dispatch, options.trigger, syncedSnapshot);
     if (split !== null) return split;
     const state = getState();
     const built = buildSmartPasteRequest(state, options.trigger, options);

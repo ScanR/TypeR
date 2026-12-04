@@ -167,9 +167,20 @@ const NECK_GAP = 2;
 // The padding keeps the text off the bubble's line. A neck is no line, only
 // the limit between two chambers: it is moved out so that the padding leaves
 // NECK_GAP there, or the neck would push the text off the chamber's centre.
+// Cached per (plan, pad) so connected-chamber _jointProfiles reuses its scan
+// index and segment trees across size steps instead of rebuilding on every pass.
+const layoutPolygonCache = new WeakMap();
 const layoutPolygon = (plan, pad) => {
   const necks = plan.necks || (plan.neck ? [plan.neck] : []);
   if (!necks.length || !plan.outline || !plan.click || pad <= NECK_GAP) return plan.cleanPolygon;
+  let byPad = layoutPolygonCache.get(plan);
+  if (byPad) {
+    const cached = byPad.get(pad);
+    if (cached) return cached;
+  } else {
+    byPad = new Map();
+    layoutPolygonCache.set(plan, byPad);
+  }
   let out = plan.outline;
   for (let i = 0; i < necks.length; i++) {
     const a = necks[i][0];
@@ -177,16 +188,24 @@ const layoutPolygon = (plan, pad) => {
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
     const length = Math.sqrt(dx * dx + dy * dy);
-    if (!(length > 0)) return plan.cleanPolygon;
+    if (!(length > 0)) {
+      byPad.set(pad, plan.cleanPolygon);
+      return plan.cleanPolygon;
+    }
     const side = dx * (plan.click.y - a[1]) - dy * (plan.click.x - a[0]) > 0 ? 1 : -1;
     // The search erodes the polygon by a square of the padding
     const nx = -dy / length;
     const ny = dx / length;
     const shift = (pad - NECK_GAP) * (Math.abs(nx) + Math.abs(ny)) * side;
     out = clipToSide(out, [a[0] - nx * shift, a[1] - ny * shift], [b[0] - nx * shift, b[1] - ny * shift], side);
-    if (out.length < 3) return plan.cleanPolygon;
+    if (out.length < 3) {
+      byPad.set(pad, plan.cleanPolygon);
+      return plan.cleanPolygon;
+    }
   }
-  return simplify(out, 0.3);
+  const simplified = simplify(out, 0.3);
+  byPad.set(pad, simplified);
+  return simplified;
 };
 
 // The style's stroke is drawn outside the glyphs after the text is placed

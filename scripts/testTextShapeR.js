@@ -37,6 +37,7 @@ const {
   generateManualTextShapeRVariant,
   generateTextShapeRVariants,
   isTextShapeRLineModelStale,
+  isTextShapeRTextTooLong,
   recordTextShapeRFeedback,
   refitTextShapeRLineModel,
   registerTextShapeRPatterns,
@@ -70,6 +71,21 @@ const variants = generateTextShapeRVariants("This sentence needs a pleasant bubb
 assert.ok(variants.length > 0 && variants.length <= 12);
 assert.strictEqual(new Set(variants.map((variant) => variant.text)).size, variants.length);
 assert.ok(variants[0].lines.length >= 2);
+
+// A text far longer than a bubble's gets no shapes, at once: the search for
+// them took 8 s at 2000 characters, with the panel frozen at every change
+const sentence = "Morbi tristique egestas leo non faucibus, vel sollicitudin metus sagittis tincidunt. ";
+const pageOfText = sentence.repeat(30).trim();
+const longStart = Date.now();
+assert.deepStrictEqual(generateTextShapeRVariants(pageOfText, { limit: 12, allowHyphenation: true, profile: "balanced" }), []);
+assert.strictEqual(recordTextShapeRFeedback(pageOfText.replace(/\. /g, ".\n"), {}, null), null, "a page of text teaches no bubble shape");
+assert.ok(Date.now() - longStart < 500, "a page of text must not be searched for shapes");
+assert.strictEqual(isTextShapeRTextTooLong(pageOfText), true);
+const longBubble = sentence.repeat(4).trim();
+assert.ok(visibleLength(longBubble) > 300 && visibleLength(longBubble) <= 400);
+assert.strictEqual(isTextShapeRTextTooLong(longBubble), false);
+assert.ok(generateTextShapeRVariants(longBubble, { limit: 12, profile: "balanced" }).length > 0, "a long bubble still gets its shapes");
+assert.strictEqual(isTextShapeRTextTooLong(""), false);
 
 const bestLengths = variants[0].lines.map(visibleLength);
 const middleIndex = Math.floor((bestLengths.length - 1) / 2);

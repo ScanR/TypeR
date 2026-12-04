@@ -116,7 +116,7 @@ const measure = async requests => {
   const line = { kind: 'line', params: lineParams(edges[0], style, 20, 72) };
   const atlas = { kind: 'atlas', count: 3, params: atlasParams(edges, style, 20, 72) };
   assert.deepStrictEqual(await measure(Array(24).fill(line)), Array(24).fill({ bounds }));
-  assert.strictEqual(sim.calls.length, 24, '24 lines need 24 native calls instead of 48');
+  assert.strictEqual(sim.calls.length, 1, '24 lines batch into 1 native call instead of 24');
   assert.strictEqual(sim.calls.flat().filter(c => c._obj === 'make').length, 1, 'Reuse the owned text layer');
   reset();
   const only = await measure([atlas]);

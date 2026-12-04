@@ -203,14 +203,19 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     refreshUserFonts(setInstalledFonts);
   }, []);
   const registryRef = React.useRef(null);
+  const inlineModeActive = context.state.inlineTextShapeR === true;
   const fontPreviewRegistry = React.useMemo(() => {
-    const next = createFontPreviewRegistry(installedFonts, [textStyle, inlineTextStyle], 0, "preview");
+    // When inline TextShapeR is active, classic currentLine/currentStyle preview
+    // is not rendered: omit textStyle so clicking styles or advancing lines
+    // does not re-inject <style> and force a full-document CSS recalculation.
+    const activeStyles = inlineModeActive ? [inlineTextStyle] : [textStyle, inlineTextStyle];
+    const next = createFontPreviewRegistry(installedFonts, activeStyles, 0, "preview");
     // Keeping the previous object when the CSS is identical avoids re-injecting
     // the <style> block, which forces a full style recalculation of the panel
     if (registryRef.current && registryRef.current.css === next.css) return registryRef.current;
     registryRef.current = next;
     return next;
-  }, [installedFonts, textStyle, inlineTextStyle]);
+  }, [installedFonts, inlineModeActive, inlineModeActive ? null : textStyle, inlineTextStyle]);
   const previewStyleObject = React.useMemo(() => ({
     ...styleObject,
     fontFamily: getFontPreviewFamily(textStyle, fontPreviewRegistry),
@@ -367,6 +372,8 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     inlineShapeSettle.current.hash = "";
   }, []);
 
+  const lastShapeCheckedRef = React.useRef({ key: null, bubbleAware: null });
+
   const refreshInlineSelectionShape = React.useCallback((force = false) => {
     if (inlineShapePending.current) return;
     if (force) {
@@ -379,6 +386,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     }
     inlineShapePending.current = true;
     requestPanelSnapshot(inlineSourceSignature.current, ({ selection }) => {
+      lastShapeCheckedRef.current = { key: inlineSourceKey.current, bubbleAware };
       if (selection && selection.width && selection.height) {
         // Without an active text layer there is nothing to shape: skip the
         // outline sampling entirely so drawing selections on non-text layers
@@ -744,8 +752,15 @@ const PreviewBlock = React.memo(function PreviewBlock() {
   }, [inlineLayerSource.key]);
 
   // Re-detect the bubble when the active layer changes or the mode toggles
+  // (skip when the coalesced snapshot refresh already checked this exact key & mode)
   React.useEffect(() => {
     if (!context.state.inlineTextShapeR) return;
+    if (
+      lastShapeCheckedRef.current.key === inlineLayerSource.key &&
+      lastShapeCheckedRef.current.bubbleAware === bubbleAware
+    ) {
+      return;
+    }
     refreshInlineSelectionShape();
   }, [context.state.inlineTextShapeR, inlineLayerSource.key, bubbleAware, refreshInlineSelectionShape]);
 
@@ -1166,6 +1181,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
               shapeProfile: entry.bubble ? { rows: entry.bubble.rows } : null,
               width: entry.bubble?.width,
               height: entry.bubble?.height,
+              deferRanker: true,
             }, tuningState);
             if (!result) return;
             tuningState = result.tuning;
@@ -1176,6 +1192,10 @@ const PreviewBlock = React.memo(function PreviewBlock() {
           if (!learned) {
             flashShapeFeedback(locale.textShapeRLearnAllEmpty || "No text layers found to learn from");
             return;
+          }
+          if (textShapeREngine && typeof textShapeREngine.retrainTextShapeRRanker === "function") {
+            tuningState = textShapeREngine.retrainTextShapeRRanker(tuningState);
+            textShapeREngine.setTextShapeRTuning(tuningState);
           }
           context.dispatch({ type: "setTextShapeRTuning", value: tuningState, learned: true });
           flashShapeFeedback((locale.textShapeRLearnAllSaved || "Learned from {count} layers — suggestions will follow this style")
@@ -1488,7 +1508,12 @@ const PreviewBlock = React.memo(function PreviewBlock() {
                   </TextShapeRFitPreview>
                 </button>
               )) : (
-                <div className="preview-textshaper-empty">{inlineLayerSource.error || locale.textShapeREmpty || "No text available for TextShapeR."}</div>
+                <div className="preview-textshaper-empty">
+                  {inlineLayerSource.error
+                    || (textShapeREngine && textShapeREngine.isTextShapeRTextTooLong(inlineLayerSource.text)
+                      ? (locale.textShapeRTooLong || "This text is too long for TextShapeR.")
+                      : (locale.textShapeREmpty || "No text available for TextShapeR."))}
+                </div>
               )}
             </div>
           </div>

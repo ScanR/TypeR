@@ -299,6 +299,7 @@ const TextBlock = React.memo(function TextBlock() {
   );
 
   React.useEffect(() => {
+    if (!context.state.images || !context.state.images.length) return undefined;
     let active = true;
     let image = context.state.images[0] || null;
     for (const line of context.state.lines) {
@@ -399,14 +400,18 @@ const TextBlock = React.memo(function TextBlock() {
 
   // Keep only the rows near the viewport mounted, sized from the mirror. The
   // spacers then preserve the highlight layer's geometry for the others.
+  // Key on state.text rather than state.lines so pastes updating only
+  // usedLineStyles never force a layout pass.
+  const latestLinesRef = React.useRef(context.state.lines);
+  latestLinesRef.current = context.state.lines;
   React.useLayoutEffect(() => {
     const mirror = rowMirrorRef.current;
     // A hidden panel measures 0: keep the layout until it is shown again
     if (!mirror || !mirror.clientWidth) return;
-    const measured = measureRows(mirror, context.state.lines.map((line) => line.rawText), rowMeasureRef.current);
+    const measured = measureRows(mirror, latestLinesRef.current.map((line) => line.rawText), rowMeasureRef.current);
     rowMeasureRef.current = measured;
     setRowLayout((current) => (sameRowHeights(current, measured) ? current : measured));
-  }, [context.state.lines, rowMetricsKey, fontRevision]);
+  }, [context.state.text, rowMetricsKey, fontRevision]);
 
   React.useEffect(() => {
     const scrollContainer = linesRef.current?.parentElement;
@@ -510,7 +515,14 @@ const TextBlock = React.memo(function TextBlock() {
   const updateSelection = React.useCallback(() => {
     const textArea = textAreaRef.current;
     if (!textArea) return;
-    setSelection({ start: textArea.selectionStart, end: textArea.selectionEnd });
+    const start = textArea.selectionStart;
+    const end = textArea.selectionEnd;
+    setSelection((current) => {
+      if (current.start === start && current.end === end) return current;
+      // Caret movement with no selection doesn't show the formatting toolbar
+      if (start === end && current.start === current.end) return current;
+      return { start, end };
+    });
   }, []);
 
   const applySelectionFormat = React.useCallback(
@@ -547,11 +559,11 @@ const TextBlock = React.memo(function TextBlock() {
     [applySelectionFormat, markdownEnabled]
   );
 
-  // Parsing the whole script for the overlay is costly; only redo it when the
-  // text itself changes, not on every unrelated context update
+  // Parsing the whole script for the overlay is costly; skip it while focused
+  // (when the overlay is hidden with m-hidden) and only redo it when unfocused.
   const overlayContent = React.useMemo(
-    () => renderMarkdownOverlay(context.state.text || ""),
-    [renderMarkdownOverlay, context.state.text]
+    () => (focused ? null : renderMarkdownOverlay(context.state.text || "")),
+    [renderMarkdownOverlay, context.state.text, focused]
   );
   const handleFocus = React.useCallback(() => setFocused(true), []);
   // In the panel's DOM: the raw line clicked, while the textarea is shown (IN_PANEL)

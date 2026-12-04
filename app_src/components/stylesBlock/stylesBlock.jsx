@@ -501,17 +501,19 @@ const FolderItem = React.memo(function FolderItem(props) {
   }, []);
 
   const styles = props.stylesByFolder.get(props.data.id || "__unsorted__") || [];
+  const stylesRef = React.useRef(styles);
+  stylesRef.current = styles;
   const childFolders = props.data.children || [];
 
   const getStyleOrder = React.useCallback(
     (draggedStyleId, targetStyleId, position) => {
-      const order = styles.map((style) => style.id).filter((id) => id !== draggedStyleId);
+      const order = stylesRef.current.map((style) => style.id).filter((id) => id !== draggedStyleId);
       const targetIndex = order.indexOf(targetStyleId);
       if (targetIndex === -1) return order.concat(draggedStyleId);
       order.splice(position === "before" ? targetIndex : targetIndex + 1, 0, draggedStyleId);
       return order;
     },
-    [styles]
+    []
   );
 
   const handleStyleItemDragOver = React.useCallback((e, targetStyleId) => {

@@ -16,9 +16,11 @@ assert(source.includes("async function restoreFocus(reason)"));
 assert(main.includes('restoreFocus: () => queueFocusRestore("panel")'));
 assert(main.includes('() => queueFocusRestore("reader")'));
 assert(/function queueFocusRestore\(reason\) \{\s*return enqueue\(\(\) => restoreFocus\(reason\)/.test(main));
-// Released as the document-changing call starts and once more after it, each
-// awaited inside the call so it never overlaps the call's commands
-assert.strictEqual(main.split('if (changesDocument) await restoreFocus("call")').length, 3);
+// Released as the document-changing call starts, and again after it only if
+// the first restore did not succeed or the panel regained focus during the call;
+// every call is awaited so it never overlaps the call's commands
+assert(main.includes('const preRestored = changesDocument ? await restoreFocus("call") : true;'));
+assert(main.includes('if (changesDocument && (!preRestored || panelFocusSeq !== focusSeqBefore)) await restoreFocus("call");'));
 assert(!main.includes('if (changesDocument) restoreFocus("call")'), "a call never starts a restore without awaiting it");
 assert(main.includes("'focusState'"), "the host accepts the page's focusState message");
 assert(main.includes("panelFocused = message.focused !== false;"), "a page that does not say holds the focus, as before");
@@ -81,14 +83,14 @@ async function test() {
   finish();
   await asked;
   assert.deepStrictEqual(calls, ["native-blur", "reader", "modal", "front"]);
-  // macOS keeps restoring after every call: its restore changes nothing
-  // while the document already holds the focus
+  // macOS also skips restoreFocus("call") when the page does not hold focus
+  // (shortcut or paste-on-click directly in Photoshop), avoiding 2 redundant
+  // executeAsModal(bringToFront) calls per action
   calls.length = 0;
   platform = "darwin";
-  const mac = context.restoreFocus("call");
-  finish();
-  await mac;
-  assert.deepStrictEqual(calls, ["native-blur", "modal", "front"]);
+  await context.restoreFocus("call");
+  assert.deepStrictEqual(calls, []);
+  assert.strictEqual(vm.runInContext("focusSkips", context), 2);
   platform = "win32";
   vm.runInContext("panelFocused = true", context);
 
@@ -99,7 +101,7 @@ async function test() {
   vm.runInContext("panelEditing = true", context);
   await context.restoreFocus("call");
   assert.deepStrictEqual(calls, []);
-  assert.strictEqual(vm.runInContext("focusSkips", context), 2);
+  assert.strictEqual(vm.runInContext("focusSkips", context), 3);
   const panel = context.restoreFocus("panel");
   finish();
   await panel;

@@ -464,7 +464,7 @@ if (typeof jamText !== 'object')
          *     $.writeln (jamJSON.stringify (layerTextObj, '\t'));
          * }
          */
-        jamText.fromLayerTextObject = function (layerTextObject)
+        jamText.fromLayerTextObject = function (layerTextObject, alreadyNormalized)
         {
             var layerText = { };
             var typeUnit;
@@ -509,7 +509,7 @@ if (typeof jamText !== 'object')
                 }
                 return result;
             }
-            layerText["layerText"] = jamEngine.simplifyObject (layerTextObject, getUnitsHook);
+            layerText["layerText"] = jamEngine.simplifyObject (layerTextObject, getUnitsHook, alreadyNormalized);
             if (typeUnit)
             {
                 layerText["typeUnit"] = typeUnit;
@@ -561,32 +561,26 @@ if (typeof jamText !== 'object')
          * };
          * jamText.<strong>setLayerText</strong> (layerText);
          */
-        jamText.setLayerText = function (layerText)
+        jamText.setLayerText = function (layerText, assumeTextLayer)
         {
-            var saveMeaningfulIds = jamEngine.meaningfulIds;
-            var saveParseFriendly = jamEngine.parseFriendly;
-            jamEngine.meaningfulIds = true;
-            jamEngine.parseFriendly = true;
-            var isTextLayer = false;
-            try
+            var isTextLayer = !!assumeTextLayer;
+            if (!isTextLayer)
             {
-                resultObj = jamEngine.jsonGet
-                (
-                    [
-                        { "property": { "<property>": "textKey" } },
-                        { "layer": { "<enumerated>": { "ordinal": "targetEnum" } } }
-                    ]
-                );
-                if ("textKey" in resultObj)
+                try
                 {
-                    isTextLayer = true;
+                    var ref = new ActionReference ();
+                    ref.putProperty (jamEngine.uniIdStrToId ("property"), jamEngine.uniIdStrToId ("layerKind"));
+                    ref.putEnumerated (jamEngine.uniIdStrToId ("layer"), jamEngine.uniIdStrToId ("ordinal"), jamEngine.uniIdStrToId ("targetEnum"));
+                    var desc = executeActionGet (ref);
+                    if (desc.hasKey (jamEngine.uniIdStrToId ("layerKind")))
+                    {
+                        isTextLayer = (desc.getInteger (jamEngine.uniIdStrToId ("layerKind")) === 3);
+                    }
+                }
+                catch (e)
+                {
                 }
             }
-            catch (e)
-            {
-            }
-            jamEngine.meaningfulIds = saveMeaningfulIds;
-            jamEngine.parseFriendly = saveParseFriendly;
             if (isTextLayer)
             {
                 jamEngine.jsonPlay
@@ -595,7 +589,9 @@ if (typeof jamText !== 'object')
                     {
                         "target": [ "<reference>", [ [ "layer", [ "<enumerated>", [ "ordinal", "targetEnum" ] ] ] ] ],
                         "to": this.toLayerTextObject (layerText)
-                    }
+                    },
+                    undefined,
+                    true
                 );
             }
             else
@@ -606,7 +602,9 @@ if (typeof jamText !== 'object')
                     {
                         "target": [ "<reference>", [ [ "textLayer", [ "<class>", null ] ] ] ],
                         "using": this.toLayerTextObject (layerText)
-                    }
+                    },
+                    undefined,
+                    true
                 );
             }
         };
@@ -648,7 +646,7 @@ if (typeof jamText !== 'object')
                 );
                 if ("textKey" in resultObj)
                 {
-                    layerTextObj = this.fromLayerTextObject (resultObj["textKey"]);
+                    layerTextObj = this.fromLayerTextObject (resultObj["textKey"], true);
                 }
             }
             catch (e)

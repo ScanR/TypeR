@@ -610,15 +610,17 @@ const simulatedPhotoshop = () => {
     const layer = sim.layers[ref._id !== undefined ? ref._id : sim.active];
     if (d._obj === "get") {
       if (sim.stack && property === "numberOfLayers") return { numberOfLayers: sim.stack.length };
-      if (sim.stack && ref._index !== undefined && !property) {
+      if (sim.stack && ref._index !== undefined) {
         const entry = sim.layers[sim.stack[ref._index - 1]];
-        return { layerID: entry.id, visible: true, textKey: textKeyOf(entry), boundsNoEffects: unitBounds(layerBox(entry)) };
+        const full = { layerID: entry.id, visible: true, layerKind: 3, textKey: textKeyOf(entry), boundsNoEffects: unitBounds(layerBox(entry)) };
+        return property ? { [property]: full[property] } : full;
       }
       if (ref._ref === "channel" && ref._name) return sim.channels[ref._name] ? { channelName: ref._name } : { _obj: "error", result: -25922 };
       if (property === "targetLayersIDs") return { targetLayersIDs: (sim.targets || [sim.active]).map((id) => ({ _ref: "layer", _id: id })) };
       if (property === "selection") return sim.selection ? { selection: unitBounds(sim.selection) } : {};
       if (property === "resolution") return { resolution: 72 };
       if (property === "width" || property === "height") return { [property]: { _unit: "pixelsUnit", _value: 1000 } };
+      if (property === "layerKind") return { layerKind: 3 };
       if (property === "layerID") return { layerID: layer.id };
       if (property === "textKey") return { textKey: textKeyOf(layer) };
       if (property === "textStyle") return { textStyle: { size: { _unit: "pointsUnit", _value: layer.size } } };

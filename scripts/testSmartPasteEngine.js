@@ -789,13 +789,14 @@ const linesInside = (session) => {
   assert.deepStrictEqual(breakPointsFor("en")("cafétérias"), [], "not English letters");
 
   // Every language TypeR has patterns for: chosen, or found in the script
-  assert.deepStrictEqual(HYPHENATION_LANGUAGES, ["de", "en", "es", "fr", "it", "pt", "ru", "tr", "uk"]);
-  assert.deepStrictEqual(SMART_PASTE_HYPHENATION_MODES, ["auto", "de", "en", "es", "fr", "it", "pt", "ru", "tr", "uk", "off"]);
+  assert.deepStrictEqual(HYPHENATION_LANGUAGES, ["de", "en", "es", "fr", "it", "pl", "pt", "ru", "tr", "uk"]);
+  assert.deepStrictEqual(SMART_PASTE_HYPHENATION_MODES, ["auto", "de", "en", "es", "fr", "it", "pl", "pt", "ru", "tr", "uk", "off"]);
   for (const language of HYPHENATION_LANGUAGES) assert.strictEqual(resolveHyphenationLanguage(language, "fr_FR", "Il y a quelqu’un."), language, `${language} chosen stays`);
   assert.strictEqual(resolveHyphenationLanguage("off", "tr_TR", "Merhaba"), "off");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Ben bu değil, sen ne için buradasın? Çok güzel."), "tr", "a Turkish script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Ich weiß nicht, was du hier machst. Danke."), "de", "a German script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Что это такое? Я не знаю."), "ru", "a Russian script");
+  assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Nie wiem, dlaczego on tutaj jest. Dziękuję bardzo!"), "pl", "a Polish script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Що це таке? Я не знаю, її немає."), "uk", "a Ukrainian script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "tr_TR", "OK"), "tr", "the interface settles a short script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "vi_VN", "OK"), "en", "an interface without patterns: English");
@@ -813,6 +814,7 @@ const linesInside = (session) => {
   assert.deepStrictEqual(breakPointsFor("de")("Donaudampfschifffahrt"), [5, 10, 16]);
   assert.deepStrictEqual(breakPointsFor("ru")("достопримечательность"), [5, 8, 10, 12, 16]);
   assert.deepStrictEqual(breakPointsFor("uk")("відповідальність"), [3, 5, 8, 11]);
+  assert.deepStrictEqual(breakPointsFor("pl")("niebezpieczeństwo"), [3, 6, 9, 13], "nie-bez-pie-czeń-stwo");
   assert.ok(breakPointsFor("es")("desafortunadamente").length > 0);
   assert.ok(breakPointsFor("it")("sfortunatamente").length > 0);
   assert.ok(breakPointsFor("pt")("infelizmente").length > 0);
