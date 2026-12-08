@@ -12,8 +12,9 @@ main() {
   trap 'rm -rf "$work"' EXIT
 
   curl -fL --retry 2 --progress-bar -o "$work/TypeR.zip" "$release/TypeR.zip"
-  # Older releases have no checksum file
-  if curl -fsSL --retry 2 -o "$work/TypeR.zip.sha256" "$release/TypeR.zip.sha256"; then
+  # Older releases have no checksum file. curl can report success without
+  # writing anything (a missing file:// read with --retry), so the file is checked too
+  if curl -fsSL --retry 2 -o "$work/TypeR.zip.sha256" "$release/TypeR.zip.sha256" && [ -s "$work/TypeR.zip.sha256" ]; then
     (cd "$work" && shasum -a 256 -c TypeR.zip.sha256 >/dev/null) || { echo 'The download of TypeR is damaged: run this command again.' >&2; exit 1; }
   fi
   unzip -q "$work/TypeR.zip" -d "$work/package"
