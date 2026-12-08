@@ -55,6 +55,10 @@ assert.deepStrictEqual(found("하늘 한", "하"), ["하"], "a syllable does not
 // Characters outside the Basic Multilingual Plane keep their two code units
 assert.deepStrictEqual(found("😀 Été 😀 été", "été"), ["Été", "été"]);
 assert.deepStrictEqual(found("😀😀", "😀"), ["😀", "😀"]);
+assert.deepStrictEqual(found("😀œ œa\u0301b \u200bhello\u200b", "😀oe"), ["😀œ"]);
+assert.deepStrictEqual(found("😀œ œa\u0301b \u200bhello\u200b", "oeab"), ["œa\u0301b"]);
+assert.deepStrictEqual(found("😀œ œa\u0301b \u200bhello\u200b", "hello"), ["hello\u200b"]);
+assert.deepStrictEqual(found("A😀\u0301 x", "a😀"), ["A😀\u0301"]);
 
 // Counting: every match, several per line, never overlapping, page markers and notes included
 {
@@ -82,6 +86,30 @@ assert.deepStrictEqual(found("😀😀", "😀"), ["😀", "😀"]);
   // Same-length folds need no map back to the text
   assert.strictEqual(first[0].starts, null);
   assert.ok(foldText("Œ").starts, "a ligature does");
+
+  // Unchanged lines keep their match arrays across a one-line edit so rows skip re-rendering
+  const baseLines = linesOf("Attends 1\nRien ici\nAttends 2\nAttends 3");
+  const baseEntries = indexScriptLines(baseLines);
+  const res1 = findScriptMatches(baseEntries, "attends");
+  const equiv = findScriptMatches(baseEntries, "ATTENDS");
+  assert.strictEqual(equiv.byLine, res1.byLine, "equivalent folded query reuses byLine");
+  assert.strictEqual(equiv.list, res1.list, "equivalent folded query reuses list");
+
+  const editedSame = baseLines.slice();
+  editedSame[1] = { rawText: "Toujours rien", rawIndex: 1, ignore: false };
+  const res2 = findScriptMatches(indexScriptLines(editedSame), "attends");
+  assert.strictEqual(res2.byLine[0], res1.byLine[0], "line before edit keeps match array");
+  assert.strictEqual(res2.byLine[2], res1.byLine[2], "line after edit keeps match array when count unchanged");
+  assert.strictEqual(res2.byLine[3], res1.byLine[3]);
+
+  const editedDelta = baseLines.slice();
+  editedDelta[1] = { rawText: "Attends ajouté", rawIndex: 1, ignore: false };
+  const res3 = findScriptMatches(indexScriptLines(editedDelta), "attends");
+  assert.strictEqual(res3.list.length, 4);
+  assert.strictEqual(res3.byLine[0], res2.byLine[0], "line before added match keeps match array");
+  assert.strictEqual(res3.byLine[1][0].order, 1);
+  assert.strictEqual(res3.byLine[2][0].order, 2);
+  assert.strictEqual(res3.byLine[3][0].order, 3);
 }
 
 // The current match: the first at or after a place of the script, around its end

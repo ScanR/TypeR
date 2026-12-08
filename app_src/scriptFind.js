@@ -26,7 +26,13 @@ const SPECIAL = {
   "­": "", "​": "", "‌": "", "‍": "", "⁠": "", "﻿": "",
 };
 
+const LOWER_ASCII = Array.from({ length: 128 }, (unused, code) => (
+  code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : String.fromCharCode(code)
+));
+
 const foldCache = new Map();
+// BMP non-ASCII code unit -> folded string, or null when it folds to itself unchanged
+const foldCodeCache = new Map();
 
 const mapSpecial = (text) => {
   let out = "";
@@ -40,7 +46,7 @@ const mapSpecial = (text) => {
 // What one character (one code point) is compared as
 export const foldChar = (char) => {
   const code = char.charCodeAt(0);
-  if (code < 0x80) return code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : char;
+  if (code < 0x80) return LOWER_ASCII[code];
   // A mark written on its own, after its letter
   if (code >= 0x300 && code <= 0x36f) return "";
   let folded = foldCache.get(char);
@@ -56,45 +62,123 @@ export const foldChar = (char) => {
   return folded;
 };
 
+const foldBmp = (code, text, index) => {
+  if (code >= 0x300 && code <= 0x36f) return "";
+  let cached = foldCodeCache.get(code);
+  if (cached !== undefined) return cached;
+  const char = text[index];
+  const folded = foldChar(char);
+  cached = folded === char ? null : folded;
+  foldCodeCache.set(code, cached);
+  return cached;
+};
+
 // The text as it is compared. When a character does not fold into exactly as
 // many code units, starts and ends give, for each unit of the folded text,
 // the part of the text it comes from; a character that folds into nothing (a
 // mark after its letter) goes with the one before it.
 export const foldText = (input) => {
   const text = typeof input === "string" ? input : "";
-  const pieces = [];
-  const sizes = [];
-  let same = true;
-  for (let index = 0; index < text.length;) {
+  const len = text.length;
+  // Fast path: pure ASCII needs no per-character folding or index map
+  let index = 0;
+  let hasUpper = false;
+  for (; index < len; index++) {
+    const code = text.charCodeAt(index);
+    if (code >= 0x80) break;
+    if (code >= 65 && code <= 90) hasUpper = true;
+  }
+  if (index === len) {
+    return { text: hasUpper ? text.toLowerCase() : text, starts: null, ends: null };
+  }
+
+  let folded = index === 0 ? "" : (hasUpper ? text.slice(0, index).toLowerCase() : text.slice(0, index));
+  let copyStart = index;
+  let starts = null;
+  let ends = null;
+  let unit = index;
+  let pieceFrom = 0;
+  let lastSize = index > 0 ? 1 : 0;
+  let hasSurrogate = false;
+
+  const initMaps = (at) => {
+    starts = [];
+    ends = [];
+    if (!hasSurrogate) {
+      for (let k = 0; k < at; k++) {
+        starts.push(k);
+        ends.push(k + 1);
+      }
+    } else {
+      for (let k = 0; k < at;) {
+        const c = text.charCodeAt(k);
+        const s = (
+          c >= 0xd800 && c <= 0xdbff && k + 1 < at &&
+          text.charCodeAt(k + 1) >= 0xdc00 && text.charCodeAt(k + 1) <= 0xdfff
+        ) ? 2 : 1;
+        for (let j = 0; j < s; j++) {
+          starts.push(k);
+          ends.push(k + s);
+        }
+        k += s;
+      }
+    }
+    unit = at;
+    pieceFrom = at - lastSize;
+  };
+
+  for (; index < len;) {
     const code = text.charCodeAt(index);
     let size = 1;
-    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+    let piece;
+    if (code < 0x80) {
+      piece = code >= 65 && code <= 90 ? LOWER_ASCII[code] : null;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < len) {
       const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) size = 2;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        size = 2;
+        hasSurrogate = true;
+        const pair = text.substr(index, 2);
+        const foldedPair = foldChar(pair);
+        piece = foldedPair === pair ? null : foldedPair;
+      } else {
+        piece = foldBmp(code, text, index);
+      }
+    } else {
+      piece = foldBmp(code, text, index);
     }
-    const piece = foldChar(size === 1 ? text[index] : text.substr(index, 2));
-    if (piece.length !== size) same = false;
-    pieces.push(piece);
-    sizes.push(size);
+
+    if (piece !== null) {
+      if (index > copyStart) folded += text.slice(copyStart, index);
+      folded += piece;
+      copyStart = index + size;
+    }
+
+    const pieceLen = piece === null ? size : piece.length;
+    if (starts === null) {
+      if (pieceLen === size) {
+        lastSize = size;
+        index += size;
+        continue;
+      }
+      initMaps(index);
+    }
+    if (pieceLen > 0) {
+      for (let k = pieceFrom; k < unit; k++) ends[k] = index;
+      pieceFrom = unit;
+      for (let k = 0; k < pieceLen; k++) {
+        starts.push(index);
+        ends.push(0);
+        unit++;
+      }
+    }
+
     index += size;
   }
-  const folded = pieces.join("");
-  if (same) return { text: folded, starts: null, ends: null };
-  const starts = new Array(folded.length);
-  const ends = new Array(folded.length);
-  let unit = 0;
-  let pieceFrom = 0;
-  let offset = 0;
-  for (let index = 0; index < pieces.length; index++) {
-    const piece = pieces[index];
-    if (piece.length) {
-      for (let k = pieceFrom; k < unit; k++) ends[k] = offset;
-      pieceFrom = unit;
-      for (let k = 0; k < piece.length; k++) starts[unit++] = offset;
-    }
-    offset += sizes[index];
-  }
-  for (let k = pieceFrom; k < unit; k++) ends[k] = text.length;
+
+  if (copyStart < len) folded += text.slice(copyStart);
+  if (starts === null) return { text: folded, starts: null, ends: null };
+  for (let k = pieceFrom; k < unit; k++) ends[k] = len;
   return { text: folded, starts, ends };
 };
 
@@ -102,20 +186,101 @@ export const foldText = (input) => {
 // since the last call keep theirs, so typing in the script with the find bar
 // open folds the edited line only
 let lineCache = new Map();
+let prevLines = null;
+let prevEntries = null;
 export const indexScriptLines = (lines) => {
-  const next = new Map();
-  const entries = (lines || []).map((line) => {
+  const list = lines || [];
+  const len = list.length;
+  const entries = new Array(len);
+  const pLines = prevLines;
+  const pEntries = prevEntries;
+  const pLen = pLines ? pLines.length : 0;
+  for (let i = 0; i < len; i++) {
+    const line = list[i];
+    if (i < pLen && pLines[i] === line) {
+      entries[i] = pEntries[i];
+      continue;
+    }
     const text = (line && line.rawText) || "";
-    let entry = next.get(text) || lineCache.get(text);
-    if (!entry) entry = foldText(text);
-    next.set(text, entry);
-    return entry;
-  });
-  lineCache = next;
+    if (i < pLen && pLines[i] && pLines[i].rawText === text) {
+      entries[i] = pEntries[i];
+      continue;
+    }
+    let entry = lineCache.get(text);
+    if (!entry) {
+      entry = foldText(text);
+      lineCache.set(text, entry);
+    }
+    entries[i] = entry;
+  }
+  // Prune stale lines once the cache grows well past the current script
+  if (lineCache.size > Math.max(len * 2, 1024)) {
+    const next = new Map();
+    for (let i = 0; i < len; i++) {
+      const text = (list[i] && list[i].rawText) || "";
+      next.set(text, entries[i]);
+    }
+    lineCache = next;
+  }
+  prevLines = len ? list.slice() : null;
+  prevEntries = entries;
   return entries;
 };
 
 export const EMPTY_FIND = Object.freeze({ query: "", list: Object.freeze([]), byLine: Object.freeze({}) });
+
+// Keep the last search and a small narrowing history for the current index so
+// typing more letters scans only lines that already matched, and editing one
+// line of the script keeps the other lines' match arrays unchanged.
+const SEARCH_HISTORY_LIMIT = 8;
+let lastSearch = null;
+let searchHistory = [];
+
+const rememberSearchHistory = (needle, matchedLines) => {
+  for (let i = 0; i < searchHistory.length; i++) {
+    if (searchHistory[i].needle === needle) {
+      searchHistory[i].matchedLines = matchedLines;
+      return;
+    }
+  }
+  if (searchHistory.length >= SEARCH_HISTORY_LIMIT) searchHistory.shift();
+  searchHistory.push({ needle, matchedLines });
+};
+
+const scanCandidates = (entries, candidateLines, needle, list, byLine, matchedLines) => {
+  const needleLen = needle.length;
+  const count = candidateLines ? candidateLines.length : entries.length;
+  for (let i = 0; i < count; i++) {
+    const line = candidateLines ? candidateLines[i] : i;
+    const entry = entries[line];
+    if (!entry) continue;
+    const text = entry.text;
+    if (text.length < needleLen) continue;
+    let at = text.indexOf(needle);
+    if (at === -1) continue;
+    matchedLines.push(line);
+    const starts = entry.starts;
+    const ends = entry.ends;
+    const ranges = [];
+    byLine[line] = ranges;
+    if (starts) {
+      do {
+        const start = starts[at];
+        const end = ends[at + needleLen - 1];
+        ranges.push({ start, end, order: list.length });
+        list.push({ line, start, end });
+        at = text.indexOf(needle, at + needleLen);
+      } while (at !== -1);
+    } else {
+      do {
+        const end = at + needleLen;
+        ranges.push({ start: at, end, order: list.length });
+        list.push({ line, start: at, end });
+        at = text.indexOf(needle, end);
+      } while (at !== -1);
+    }
+  }
+};
 
 // Every match of the query, in the order of the script: list holds
 // { line, start, end } (a raw line index and a range of its raw text), byLine
@@ -123,25 +288,98 @@ export const EMPTY_FIND = Object.freeze({ query: "", list: Object.freeze([]), by
 export const findScriptMatches = (entries, query) => {
   const needle = foldText(query || "").text;
   if (!needle || !entries || !entries.length) return EMPTY_FIND;
-  const list = [];
-  const byLine = {};
-  for (let line = 0; line < entries.length; line++) {
-    const entry = entries[line];
-    if (!entry || entry.text.length < needle.length) continue;
-    let from = 0;
-    let ranges = null;
-    for (;;) {
-      const at = entry.text.indexOf(needle, from);
-      if (at === -1) break;
-      const last = at + needle.length - 1;
-      const start = entry.starts ? entry.starts[at] : at;
-      const end = entry.ends ? entry.ends[last] : last + 1;
-      if (!ranges) ranges = byLine[line] = [];
-      ranges.push({ start, end, order: list.length });
-      list.push({ line, start, end });
-      from = at + needle.length;
+  const needleLen = needle.length;
+  const sameEntries = !!lastSearch && lastSearch.entries === entries;
+
+  if (sameEntries) {
+    if (lastSearch.needle === needle) {
+      return { query, list: lastSearch.list, byLine: lastSearch.byLine };
+    }
+    // Any line containing `needle` must also contain any substring of it
+    let candidateLines = null;
+    for (let i = 0; i < searchHistory.length; i++) {
+      const item = searchHistory[i];
+      if (item.needle.length <= needleLen && needle.indexOf(item.needle) !== -1) {
+        if (!candidateLines || item.matchedLines.length < candidateLines.length) {
+          candidateLines = item.matchedLines;
+        }
+      }
+    }
+    if (candidateLines) {
+      const list = [];
+      const byLine = {};
+      const matchedLines = [];
+      scanCandidates(entries, candidateLines, needle, list, byLine, matchedLines);
+      lastSearch = { entries, needle, list, byLine, matchedLines };
+      rememberSearchHistory(needle, matchedLines);
+      return { query, list, byLine };
     }
   }
+
+  const list = [];
+  const byLine = {};
+  const matchedLines = [];
+
+  if (lastSearch && !sameEntries && lastSearch.needle === needle) {
+    const prevEntries = lastSearch.entries;
+    const prevByLine = lastSearch.byLine;
+    const prevList = lastSearch.list;
+    const prevLen = prevEntries.length;
+    for (let line = 0; line < entries.length; line++) {
+      const entry = entries[line];
+      if (line < prevLen && entry === prevEntries[line]) {
+        const prevRanges = prevByLine[line];
+        if (!prevRanges) continue;
+        matchedLines.push(line);
+        const baseOrder = prevRanges[0].order;
+        if (baseOrder === list.length) {
+          byLine[line] = prevRanges;
+          for (let k = 0; k < prevRanges.length; k++) list.push(prevList[baseOrder + k]);
+        } else {
+          const ranges = new Array(prevRanges.length);
+          for (let k = 0; k < prevRanges.length; k++) {
+            const range = prevRanges[k];
+            ranges[k] = { start: range.start, end: range.end, order: list.length };
+            list.push(prevList[baseOrder + k]);
+          }
+          byLine[line] = ranges;
+        }
+        continue;
+      }
+      if (!entry) continue;
+      const text = entry.text;
+      if (text.length < needleLen) continue;
+      let at = text.indexOf(needle);
+      if (at === -1) continue;
+      matchedLines.push(line);
+      const starts = entry.starts;
+      const ends = entry.ends;
+      const ranges = [];
+      byLine[line] = ranges;
+      if (starts) {
+        do {
+          const start = starts[at];
+          const end = ends[at + needleLen - 1];
+          ranges.push({ start, end, order: list.length });
+          list.push({ line, start, end });
+          at = text.indexOf(needle, at + needleLen);
+        } while (at !== -1);
+      } else {
+        do {
+          const end = at + needleLen;
+          ranges.push({ start: at, end, order: list.length });
+          list.push({ line, start: at, end });
+          at = text.indexOf(needle, end);
+        } while (at !== -1);
+      }
+    }
+  } else {
+    scanCandidates(entries, null, needle, list, byLine, matchedLines);
+  }
+
+  lastSearch = { entries, needle, list, byLine, matchedLines };
+  if (sameEntries) rememberSearchHistory(needle, matchedLines);
+  else searchHistory = [{ needle, matchedLines }];
   return { query, list, byLine };
 };
 
@@ -205,11 +443,17 @@ export const findHint = (label, keys) => `${label} (${keys.map((key) => KEY_LABE
 // The script's own field, the find bar, the script's tabs, or the script's
 // panel of its own (TypeR Studio): where Ctrl+F looks in the script rather
 // than for a tool
-const SCRIPT_CLASSES = ["text-block", "script-find", "tab-bar", "typer-part--text"];
 export const isInScript = (node) => {
   for (let current = node; current && current.nodeType === 1; current = current.parentNode) {
     const classes = current.classList;
-    if (classes && SCRIPT_CLASSES.some((name) => classes.contains(name))) return true;
+    if (
+      classes && (
+        classes.contains("text-block") ||
+        classes.contains("script-find") ||
+        classes.contains("tab-bar") ||
+        classes.contains("typer-part--text")
+      )
+    ) return true;
   }
   return false;
 };
