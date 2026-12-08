@@ -110,3 +110,25 @@
     opacity: 1;
   }
 }
+// Find in the script (Ctrl+F): at the end of the strip, before the button that
+// opens the script in a panel of its own (TypeR Studio)
+.tab-bar-find {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.65;
+  &:hover {
+    opacity: 1;
+  }
+  [dir="rtl"] & {
+    margin-left: 0;
+    margin-right: auto;
+  }
+}

@@ -321,6 +321,16 @@ body[data-editor-theme]:not([data-editor-theme="system"]) {
     background: var(--editor-codePage) !important;
   }
 
+  // The current match's outline takes the colour of the script's text, seen
+  // on a dark sheet as on a light one
+  .text-line-find.m-active {
+    box-shadow: 0 0 0 1px var(--editor-codeText);
+  }
+
+  .script-find {
+    border-bottom-color: var(--editor-border);
+  }
+
   .text-area,
   .text-area-overlay {
     color: var(--editor-codeText) !important;

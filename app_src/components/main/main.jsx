@@ -191,9 +191,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     text: textShown ? (
       <React.Fragment key="text">
         {visible.tabBar !== false && <TabBar />}
-        <div className="middle-block text-block">
-          <TextBlock />
-        </div>
+        <TextBlock />
       </React.Fragment>
     ) : null,
     styles: stylesShown ? (
@@ -230,9 +228,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
       {hosts.text && (
         <PanelPart part="text">
           {visible.tabBar !== false && <TabBar />}
-          <div className="middle-block text-block">
-            <TextBlock />
-          </div>
+          <TextBlock />
         </PanelPart>
       )}
       {hosts.styles && (

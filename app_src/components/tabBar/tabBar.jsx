@@ -2,10 +2,11 @@ import "./tabBar.scss";
 
 import React from "react";
 import { DetachButton } from "../../panelParts";
-import { FiPlus, FiX, FiAlertTriangle, FiXCircle } from "react-icons/fi";
+import { FiPlus, FiX, FiAlertTriangle, FiXCircle, FiSearch } from "react-icons/fi";
 
 import { locale } from "../../utils";
 import { useContext } from "../../context";
+import { findHint, findShortcutKeys, requestScriptFind } from "../../scriptFind";
 
 const tabDragMime = "application/x-typer-tab";
 
@@ -239,6 +240,15 @@ const TabBar = React.memo(function TabBar() {
         ))}
         <button type="button" className="tab-bar-add" title={locale.tabAdd || "New tab"} onClick={addTab}>
           <FiPlus size={12} />
+        </button>
+        <button
+          type="button"
+          className="tab-bar-find"
+          title={findHint(locale.scriptFind || "Find in the script", findShortcutKeys())}
+          aria-label={locale.scriptFind || "Find in the script"}
+          onClick={requestScriptFind}
+        >
+          <FiSearch size={12} />
         </button>
         <DetachButton part="text" />
       </div>

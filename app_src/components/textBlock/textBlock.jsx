@@ -12,8 +12,10 @@ import { notePerfRender } from "../../perfDebug";
 import { formatMarkdownSelection, markdownKeepsPlainText } from "../../markdownFormatting";
 import { changedRange, replaceUndoable } from "../../textAreaEdit";
 import { createPageImageLookup, getImageForPage } from "../../pageImageMapping";
-import { practiceTabIds, whatsNewSession } from "../../whatsNewSession";
+import { isBlockingModal, practiceTabIds, whatsNewSession } from "../../whatsNewSession";
+import { EMPTY_FIND, findScriptMatches, indexScriptLines, isInScript, isScriptFindKey, matchIndexFrom, onScriptFindRequest, pasteLineAt, scrollTopToReveal, stepMatchIndex, textPlace } from "../../scriptFind";
 import { measureRows, rowLayoutKey, rowStyleHeight, sameRowHeights } from "./rowLayout";
+import ScriptFindBar from "./scriptFindBar";
 
 const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -76,8 +78,27 @@ const getTextAreaSelectionRects = (textArea) => {
   return rects;
 };
 
+// What the find bar found in a line, over its text: the raw characters, as the
+// text drawn on top has them (markdown's marks keep their place there), so
+// each mark lies under its own word. The current match is marked more strongly.
+const renderFindMarks = (text, ranges, active) => {
+  const nodes = [];
+  let cursor = 0;
+  ranges.forEach((range) => {
+    if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
+    nodes.push(
+      <span key={range.order} className={"text-line-find" + (range.order === active ? " m-active" : "")}>
+        {text.slice(Math.max(cursor, range.start), range.end)}
+      </span>
+    );
+    cursor = Math.max(cursor, range.end);
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+};
+
 // Extracted memoized line component to avoid re-rendering every line on each render
-const LineItem = React.memo(function LineItem({ line, direction, isCurrent, dispatch, renderHighlightedText, lineNum, height }) {
+const LineItem = React.memo(function LineItem({ line, direction, isCurrent, dispatch, renderHighlightedText, lineNum, height, findRanges, findActive }) {
   const pageMarker = line.isPage !== undefined ? line.isPage : parsePageMarker(line.rawText);
   const className = "text-line" +
     (line.ignore ? " m-empty" : "") +
@@ -120,6 +141,11 @@ const LineItem = React.memo(function LineItem({ line, direction, isCurrent, disp
         ) : (
           renderHighlightedText(line.rawText)
         )}
+        {findRanges && (
+          <span className="text-line-find-layer" aria-hidden="true">
+            {renderFindMarks(line.rawText, findRanges, findActive)}
+          </span>
+        )}
       </div>
       <div className="text-line-insert" title={line.ignore ? "" : locale.insertText}>
         {line.ignore ? " " : <FiArrowRightCircle size={14} onClick={handleInsert} />}
@@ -135,6 +161,8 @@ LineItem.propTypes = {
   renderHighlightedText: PropTypes.func.isRequired,
   lineNum: PropTypes.oneOfType([PropTypes.string, PropTypes.number]).isRequired,
   height: PropTypes.number,
+  findRanges: PropTypes.array,
+  findActive: PropTypes.number,
 };
 
 // TypeR in Photoshop's own panel DOM, without a WebView (uxp-src/host/inPanel.js):
@@ -153,6 +181,29 @@ const rawLineOffset = (text, rawIndex) => {
   }
   return offset;
 };
+
+// Scrolls the sheet to a line when it is not wholly in view
+const revealScriptLine = (textLines, rawIndex, layout) => {
+  const sheet = textLines && textLines.parentElement;
+  if (!sheet || !sheet.clientHeight) return;
+  const row = textLines.querySelector(`.text-line[data-line-index="${rawIndex}"]`);
+  let top;
+  let height;
+  if (row) {
+    top = row.offsetTop;
+    height = row.offsetHeight;
+  } else if (layout && layout.offsets && layout.offsets[rawIndex] != null) {
+    const view = textLines.ownerDocument.defaultView || window;
+    top = layout.offsets[rawIndex] + (parseFloat(view.getComputedStyle(textLines).paddingTop) || 0);
+    height = layout.heights[rawIndex] || 0;
+  } else {
+    return;
+  }
+  const next = scrollTopToReveal(top, height, sheet.scrollTop, sheet.clientHeight);
+  if (next !== null) sheet.scrollTop = next;
+};
+
+const CLOSED_FIND = { open: false, query: "", place: null, focusToken: 0, revealToken: 0 };
 
 const TextBlock = React.memo(function TextBlock() {
   notePerfRender("TextBlock");
@@ -480,6 +531,145 @@ const TextBlock = React.memo(function TextBlock() {
     if (linesRef.current) linesRef.current.__typerRowLayout = rowLayout;
   }, [rowLayout]);
 
+  // Find in the script (Ctrl+F). Typing in the bar, Enter and Shift+Enter only
+  // show the matches: the current line to paste changes with Ctrl+Enter (or the
+  // bar's target button), as the page of a line made current opens in Photoshop.
+  // `place` is where the current match is looked for: the caret or the current
+  // line at first, then each match moved to, so that a longer query keeps the
+  // same match while it still matches and an edit of the script moves nothing.
+  const [find, setFind] = React.useState(CLOSED_FIND);
+  const findReturnRef = React.useRef(null);
+  const findEntries = React.useMemo(
+    () => (find.open ? indexScriptLines(context.state.lines) : null),
+    [find.open, context.state.lines]
+  );
+  const findResult = React.useMemo(
+    () => (find.open && find.query ? findScriptMatches(findEntries, find.query) : EMPTY_FIND),
+    [find.open, find.query, findEntries]
+  );
+  const findIndex = React.useMemo(() => matchIndexFrom(findResult.list, find.place), [findResult, find.place]);
+  const findMatch = findIndex >= 0 ? findResult.list[findIndex] : null;
+  const findLatestRef = React.useRef(null);
+  findLatestRef.current = { find, list: findResult.list, index: findIndex };
+
+  const openFind = React.useCallback(() => {
+    const state = context.getState();
+    const textArea = textAreaRef.current;
+    const doc = (linesRef.current && linesRef.current.ownerDocument) || document;
+    const active = doc.activeElement;
+    const wasOpen = findLatestRef.current.find.open;
+    let query = null;
+    let place = null;
+    if (textArea && active === textArea) {
+      // A word selected in the script is what is looked for, from the caret on
+      const value = textArea.value || "";
+      const start = Math.min(textArea.selectionStart || 0, textArea.selectionEnd || 0);
+      const selected = value.slice(start, Math.max(textArea.selectionStart || 0, textArea.selectionEnd || 0));
+      if (selected && selected.length <= 200 && selected.indexOf("\n") === -1) query = selected;
+      place = textPlace(value, start);
+      findReturnRef.current = textArea;
+    } else if (!wasOpen) {
+      // From the search button or after a click on a line: from the current line on
+      place = { line: Number(state.currentLineIndex) || 0, start: 0 };
+      findReturnRef.current = null;
+    }
+    setFind((current) => ({
+      open: true,
+      query: query !== null ? query : current.query,
+      place: place || current.place,
+      focusToken: current.focusToken + 1,
+      revealToken: current.revealToken + 1,
+    }));
+  }, [context.getState]);
+
+  // Closed: the focus goes back to the script's field, if it came from there,
+  // with the current match selected in it
+  const closeFind = React.useCallback((giveFocusBack) => {
+    const { list, index } = findLatestRef.current;
+    const match = index >= 0 ? list[index] : null;
+    const target = findReturnRef.current;
+    findReturnRef.current = null;
+    setFind((current) => (current.open ? Object.assign({}, current, { open: false }) : current));
+    // contains(), not isConnected: Photoshop CC 2015-2017's panels lack it
+    const attached = !!target && !!target.ownerDocument && target.ownerDocument.contains(target);
+    if (!giveFocusBack || !attached || typeof target.focus !== "function") return;
+    const textArea = textAreaRef.current;
+    if (target === textArea) {
+      // Without a WebView, the field shows only while it is edited
+      if (IN_PANEL) return;
+      try {
+        textArea.focus({ preventScroll: true });
+        if (match) {
+          const offset = rawLineOffset(textArea.value, match.line);
+          textArea.setSelectionRange(offset + match.start, offset + match.end);
+        }
+      } catch (error) {
+        // The field is gone
+      }
+      return;
+    }
+    target.focus();
+  }, []);
+
+  const handleFindQuery = React.useCallback((query) => {
+    setFind((current) => (current.query === query ? current : Object.assign({}, current, { query, revealToken: current.revealToken + 1 })));
+  }, []);
+
+  const handleFindAction = React.useCallback((action) => {
+    const { list, index } = findLatestRef.current;
+    if (action === "close") {
+      closeFind(true);
+      return;
+    }
+    if (action === "goTo") {
+      const match = index >= 0 ? list[index] : null;
+      if (!match) return;
+      const target = pasteLineAt(context.getState().lines, match.line);
+      if (target < 0) return;
+      context.dispatch({ type: "setCurrentLineIndex", index: target, scroll: true });
+      closeFind(false);
+      return;
+    }
+    const next = stepMatchIndex(index, list.length, action === "previous" ? -1 : 1);
+    if (next < 0) return;
+    const match = list[next];
+    setFind((current) => Object.assign({}, current, {
+      place: { line: match.line, start: match.start },
+      revealToken: current.revealToken + 1,
+    }));
+  }, [closeFind, context.dispatch, context.getState]);
+
+  React.useLayoutEffect(() => {
+    if (find.open && findMatch) revealScriptLine(linesRef.current, findMatch.line, rowLayout);
+  }, [find.revealToken]);
+
+  React.useEffect(() => onScriptFindRequest(openFind), [openFind]);
+
+  // Ctrl+F (Cmd+F on macOS) in the script: its field, the find bar, the
+  // script's tabs, or nothing focused after a click there (a line's buttons).
+  // Elsewhere the key is left alone: TypeR Studio's Ctrl+F looks for a tool.
+  // Listened to in the document the script is shown in (panelParts.js).
+  React.useEffect(() => {
+    const doc = linesRef.current && linesRef.current.ownerDocument;
+    if (!doc) return undefined;
+    let pointerInScript = false;
+    const onMouseDown = (event) => {
+      pointerInScript = isInScript(event.target);
+    };
+    const onKeyDown = (event) => {
+      if (!isScriptFindKey(event, doc, pointerInScript)) return;
+      if (isBlockingModal(context.getState().modalType)) return;
+      event.preventDefault();
+      openFind();
+    };
+    doc.addEventListener("mousedown", onMouseDown, true);
+    doc.addEventListener("keydown", onKeyDown);
+    return () => {
+      doc.removeEventListener("mousedown", onMouseDown, true);
+      doc.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openFind]);
+
   const handlePaste = React.useCallback(
     (event) => {
       const clipboard = event.clipboardData;
@@ -667,76 +857,93 @@ const TextBlock = React.memo(function TextBlock() {
     };
   }, [context.state.text, hasSelection, selection.end, selection.start, updateFormatToolbarPosition]);
 
+  const findRanges = find.open ? findResult.byLine : null;
   return (
     <React.Fragment>
-      <div className="text-lines" ref={linesRef}>
-        {virtualWindow.top > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.top }} />}
-        {linesWithNums.slice(virtualWindow.start, virtualWindow.end).map(({ line, lineNum }) => (
-          <LineItem
-            key={line.rawIndex}
-            line={line}
-            direction={direction}
-            isCurrent={context.state.currentLineIndex === line.rawIndex}
-            dispatch={context.dispatch}
-            renderHighlightedText={renderHighlightedText}
-            lineNum={lineNum}
-            height={rowLayout && rowLayout.heights[line.rawIndex]}
-          />
-        ))}
-        {virtualWindow.bottom > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.bottom }} />}
-      </div>
-      <div ref={overlayRef} className={"text-area-overlay" + (focused ? " m-hidden" : "")} dir={direction}>
-        {overlayContent}
-      </div>
-      <div ref={rowMirrorRef} className="text-area-overlay text-row-mirror" dir={direction} aria-hidden="true" />
-      <textarea
-        ref={textAreaRef}
-        className={"text-area" + (focused ? " m-focused" : "") + (inPanelEditing ? " m-inpanel-editing" : "")}
-        dir={direction}
-        value={context.state.text}
-        onChange={handleTextChange}
-        onPaste={handlePaste}
-        onSelect={updateSelection}
-        onKeyUp={updateSelection}
-        onMouseUp={updateSelection}
-        onKeyDown={handleTextKeyDown}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-      />
-      {hasSelection && formatToolbarPosition && (
-        <div
-          ref={formatToolbarRef}
-          className={"text-format-toolbar" + (formatToolbarPosition.below ? " m-below" : "")}
-          role="toolbar"
-          style={{ left: formatToolbarPosition.left, top: formatToolbarPosition.top }}
-        >
-          <button
-            type="button"
-            onMouseDown={handleFormatMouseDown}
-            onClick={() => applySelectionFormat("bold")}
-            title={`${locale.textFormatBold || "Bold"} (Ctrl+B)`}
-            aria-label={locale.textFormatBold || "Bold"}
-          >
-            <FiBold size={13} />
-          </button>
-          <button
-            type="button"
-            onMouseDown={handleFormatMouseDown}
-            onClick={() => applySelectionFormat("italic")}
-            title={`${locale.textFormatItalic || "Italic"} (Ctrl+I)`}
-            aria-label={locale.textFormatItalic || "Italic"}
-          >
-            <FiItalic size={13} />
-          </button>
-        </div>
+      {find.open && (
+        <ScriptFindBar
+          query={find.query}
+          count={findResult.list.length}
+          index={findIndex}
+          lineCount={context.state.lines.length}
+          focusToken={find.focusToken}
+          onQuery={handleFindQuery}
+          onAction={handleFindAction}
+        />
       )}
-      {!context.state.lines.length && !focused && (
-        <div className="text-message" dir={direction}>
-          <div>{locale.pasteTextHint}</div>
+      <div className="middle-block text-block">
+        <div className="text-lines" ref={linesRef}>
+          {virtualWindow.top > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.top }} />}
+          {linesWithNums.slice(virtualWindow.start, virtualWindow.end).map(({ line, lineNum }) => (
+            <LineItem
+              key={line.rawIndex}
+              line={line}
+              direction={direction}
+              isCurrent={context.state.currentLineIndex === line.rawIndex}
+              dispatch={context.dispatch}
+              renderHighlightedText={renderHighlightedText}
+              lineNum={lineNum}
+              height={rowLayout && rowLayout.heights[line.rawIndex]}
+              findRanges={findRanges ? findRanges[line.rawIndex] || null : null}
+              findActive={findMatch && findMatch.line === line.rawIndex ? findIndex : -1}
+            />
+          ))}
+          {virtualWindow.bottom > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.bottom }} />}
         </div>
-      )}
+        <div ref={overlayRef} className={"text-area-overlay" + (focused ? " m-hidden" : "")} dir={direction}>
+          {overlayContent}
+        </div>
+        <div ref={rowMirrorRef} className="text-area-overlay text-row-mirror" dir={direction} aria-hidden="true" />
+        <textarea
+          ref={textAreaRef}
+          className={"text-area" + (focused ? " m-focused" : "") + (inPanelEditing ? " m-inpanel-editing" : "")}
+          dir={direction}
+          value={context.state.text}
+          onChange={handleTextChange}
+          onPaste={handlePaste}
+          onSelect={updateSelection}
+          onKeyUp={updateSelection}
+          onMouseUp={updateSelection}
+          onKeyDown={handleTextKeyDown}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+        />
+        {hasSelection && formatToolbarPosition && (
+          <div
+            ref={formatToolbarRef}
+            className={"text-format-toolbar" + (formatToolbarPosition.below ? " m-below" : "")}
+            role="toolbar"
+            style={{ left: formatToolbarPosition.left, top: formatToolbarPosition.top }}
+          >
+            <button
+              type="button"
+              onMouseDown={handleFormatMouseDown}
+              onClick={() => applySelectionFormat("bold")}
+              title={`${locale.textFormatBold || "Bold"} (Ctrl+B)`}
+              aria-label={locale.textFormatBold || "Bold"}
+            >
+              <FiBold size={13} />
+            </button>
+            <button
+              type="button"
+              onMouseDown={handleFormatMouseDown}
+              onClick={() => applySelectionFormat("italic")}
+              title={`${locale.textFormatItalic || "Italic"} (Ctrl+I)`}
+              aria-label={locale.textFormatItalic || "Italic"}
+            >
+              <FiItalic size={13} />
+            </button>
+          </div>
+        )}
+        {!context.state.lines.length && !focused && (
+          <div className="text-message" dir={direction}>
+            <div>{locale.pasteTextHint}</div>
+          </div>
+        )}
+      </div>
     </React.Fragment>
   );
 });
 
+export { renderFindMarks };
 export default TextBlock;

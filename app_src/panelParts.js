@@ -108,7 +108,7 @@ const useDetacher = () => {
 const PART_BLOCKS = {
   actions: [".preview-top"],
   shaper: [".preview-bottom"],
-  text: [".tab-bar", ".middle-block.text-block"],
+  text: [".tab-bar", ".script-find", ".middle-block.text-block"],
   styles: [".styles-block"],
 };
 const partRect = (part, from) => {

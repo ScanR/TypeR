@@ -121,7 +121,8 @@
     opacity: 0.75;
     pointer-events: auto;
 }
-.tab-bar:has(+ .text-block:hover) .typer-detach--text {
+.tab-bar:has(+ .text-block:hover) .typer-detach--text,
+.tab-bar:has(+ .script-find + .text-block:hover) .typer-detach--text {
     opacity: 0.75;
     pointer-events: auto;
 }
@@ -159,6 +160,9 @@
 .tab-bar-list > .typer-detach--text {
     align-self: center;
     margin: 0 4px 0 auto;
+}
+.tab-bar-find + .typer-detach--text {
+    margin-left: 0;
 }
 .preview-textshaper-title > .typer-detach--shaper {
     width: 14px;
