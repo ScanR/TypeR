@@ -38,6 +38,16 @@ for (const broken of [{}, { red: 1 }, { foo: 1 }]) {
   assert.deepStrictEqual(style.size, ["<unitDouble>", ["pixelsUnit", 20]]);
 }
 
+// A cleared option (All Caps or an alignment turned off in the style editor
+// is stored as null) is no value: it is left out, not written as an empty
+// enumeration
+const cleared = write({ size: 20, fontCaps: null, underline: undefined, color: null, syntheticBold: false });
+assert.deepStrictEqual(Object.keys(cleared).sort(), ["size", "syntheticBold"]);
+assert.deepStrictEqual(write({ fontCaps: "allCaps" }).fontCaps, ["<enumerated>", ["fontCaps", "allCaps"]]);
+const paragraph = plain(jamText.toLayerTextObject({ layerText: { paragraphStyleRange: [{ from: 0, to: 1, paragraphStyle: { alignment: null, hyphenate: true } }] } }))[1][1]
+  .paragraphStyleRange[1][0][1][1].paragraphStyle[1][1];
+assert.deepStrictEqual(Object.keys(paragraph), ["hyphenate"]);
+
 // Read from a layer, float components become RGB: the style the panel saves
 // from it has the usual keys (the style editor showed such a color black)
 // (built in the library's own realm: it tells arrays by their constructor)
@@ -62,4 +72,4 @@ assert.deepStrictEqual(readStyle.strokeColor, { red: 1, green: 2, blue: 3 });
 const uxpJamText = fs.readFileSync(path.join(root, "uxp-src/host/jamText.js"), "utf8");
 assert(/if \(typed\._obj === undefined\) typed = undefined;/.test(uxpJamText));
 
-console.log("Legacy float color tests passed");
+console.log("Legacy text library tests passed (float colors, unknown colors, cleared options)");

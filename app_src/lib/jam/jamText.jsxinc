@@ -211,7 +211,9 @@ if (typeof jamText !== 'object')
                 var restoredDesc = { };
                 for (var key in desc)
                 {
-                    if (desc.hasOwnProperty (key))
+                    // A cleared option (the style editor stores fontCaps: null when All Caps
+                    // is turned off) is no value at all: it is left out, as the UXP host does
+                    if (desc.hasOwnProperty (key) && (desc[key] !== null) && (typeof desc[key] !== 'undefined'))
                     {
                         var value = desc[key];
                         var typedValue = null;
