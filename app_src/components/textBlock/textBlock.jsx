@@ -84,7 +84,8 @@ const getTextAreaSelectionRects = (textArea) => {
 const renderFindMarks = (text, ranges, active) => {
   const nodes = [];
   let cursor = 0;
-  ranges.forEach((range) => {
+  for (let i = 0; i < ranges.length; i++) {
+    const range = ranges[i];
     if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
     nodes.push(
       <span key={range.order} className={"text-line-find" + (range.order === active ? " m-active" : "")}>
@@ -92,7 +93,7 @@ const renderFindMarks = (text, ranges, active) => {
       </span>
     );
     cursor = Math.max(cursor, range.end);
-  });
+  }
   if (cursor < text.length) nodes.push(text.slice(cursor));
   return nodes;
 };
@@ -163,6 +164,57 @@ LineItem.propTypes = {
   height: PropTypes.number,
   findRanges: PropTypes.array,
   findActive: PropTypes.number,
+};
+
+// Memoized visible rows container so find-bar, focus, or selection updates that
+// do not touch any visible row skip rebuilding and diffing the row list.
+const ScriptLines = React.memo(function ScriptLines({
+  linesRef, linesWithNums, virtualWindow, direction, currentLineIndex,
+  dispatch, renderHighlightedText, rowLayout, findRanges, findActiveLine, findActiveOrder,
+}) {
+  const start = virtualWindow.start;
+  const end = virtualWindow.end;
+  const items = new Array(Math.max(0, end - start));
+  const heights = rowLayout && rowLayout.heights;
+  for (let i = start, out = 0; i < end; i++, out++) {
+    const entry = linesWithNums[i];
+    const line = entry.line;
+    const rawIndex = line.rawIndex;
+    items[out] = (
+      <LineItem
+        key={rawIndex}
+        line={line}
+        direction={direction}
+        isCurrent={currentLineIndex === rawIndex}
+        dispatch={dispatch}
+        renderHighlightedText={renderHighlightedText}
+        lineNum={entry.lineNum}
+        height={heights && heights[rawIndex]}
+        findRanges={findRanges ? findRanges[rawIndex] || null : null}
+        findActive={findActiveLine === rawIndex ? findActiveOrder : -1}
+      />
+    );
+  }
+  return (
+    <div className="text-lines" ref={linesRef}>
+      {virtualWindow.top > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.top }} />}
+      {items}
+      {virtualWindow.bottom > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.bottom }} />}
+    </div>
+  );
+});
+ScriptLines.propTypes = {
+  linesRef: PropTypes.object.isRequired,
+  linesWithNums: PropTypes.array.isRequired,
+  virtualWindow: PropTypes.object.isRequired,
+  direction: PropTypes.string.isRequired,
+  currentLineIndex: PropTypes.number.isRequired,
+  dispatch: PropTypes.func.isRequired,
+  renderHighlightedText: PropTypes.func.isRequired,
+  rowLayout: PropTypes.object,
+  findRanges: PropTypes.object,
+  findActiveLine: PropTypes.number.isRequired,
+  findActiveOrder: PropTypes.number.isRequired,
 };
 
 // TypeR in Photoshop's own panel DOM, without a WebView (uxp-src/host/inPanel.js):
@@ -539,18 +591,24 @@ const TextBlock = React.memo(function TextBlock() {
   // same match while it still matches and an edit of the script moves nothing.
   const [find, setFind] = React.useState(CLOSED_FIND);
   const findReturnRef = React.useRef(null);
+  const hasFindQuery = find.open && !!find.query;
+  // Key on state.text rather than state.lines so pastes updating only
+  // usedLineStyles never re-index or re-search the script, and defer indexing
+  // until a non-empty query is actually searched.
   const findEntries = React.useMemo(
-    () => (find.open ? indexScriptLines(context.state.lines) : null),
-    [find.open, context.state.lines]
+    () => (hasFindQuery ? indexScriptLines(latestLinesRef.current) : null),
+    [hasFindQuery, context.state.text]
   );
   const findResult = React.useMemo(
-    () => (find.open && find.query ? findScriptMatches(findEntries, find.query) : EMPTY_FIND),
-    [find.open, find.query, findEntries]
+    () => (hasFindQuery ? findScriptMatches(findEntries, find.query) : EMPTY_FIND),
+    [hasFindQuery, find.query, findEntries]
   );
   const findIndex = React.useMemo(() => matchIndexFrom(findResult.list, find.place), [findResult, find.place]);
   const findMatch = findIndex >= 0 ? findResult.list[findIndex] : null;
-  const findLatestRef = React.useRef(null);
-  findLatestRef.current = { find, list: findResult.list, index: findIndex };
+  const findLatestRef = React.useRef({ find: CLOSED_FIND, list: EMPTY_FIND.list, index: -1 });
+  findLatestRef.current.find = find;
+  findLatestRef.current.list = findResult.list;
+  findLatestRef.current.index = findIndex;
 
   const openFind = React.useCallback(() => {
     const state = context.getState();
@@ -857,7 +915,22 @@ const TextBlock = React.memo(function TextBlock() {
     };
   }, [context.state.text, hasSelection, selection.end, selection.start, updateFormatToolbarPosition]);
 
-  const findRanges = find.open ? findResult.byLine : null;
+  // Memoize the overlay element itself so TextBlock re-renders (find bar,
+  // scroll, selection) bail out in O(1) instead of reconciling thousands of
+  // markdown overlay spans.
+  const overlayElement = React.useMemo(
+    () => (
+      <div ref={overlayRef} className={"text-area-overlay" + (focused ? " m-hidden" : "")} dir={direction}>
+        {overlayContent}
+      </div>
+    ),
+    [overlayContent, focused, direction]
+  );
+
+  const findRanges = find.open && findResult.list.length ? findResult.byLine : null;
+  const findActiveInView = !!findRanges && !!findMatch && findMatch.line >= virtualWindow.start && findMatch.line < virtualWindow.end;
+  const findActiveLine = findActiveInView ? findMatch.line : -1;
+  const findActiveOrder = findActiveInView ? findIndex : -1;
   return (
     <React.Fragment>
       {find.open && (
@@ -872,27 +945,20 @@ const TextBlock = React.memo(function TextBlock() {
         />
       )}
       <div className="middle-block text-block">
-        <div className="text-lines" ref={linesRef}>
-          {virtualWindow.top > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.top }} />}
-          {linesWithNums.slice(virtualWindow.start, virtualWindow.end).map(({ line, lineNum }) => (
-            <LineItem
-              key={line.rawIndex}
-              line={line}
-              direction={direction}
-              isCurrent={context.state.currentLineIndex === line.rawIndex}
-              dispatch={context.dispatch}
-              renderHighlightedText={renderHighlightedText}
-              lineNum={lineNum}
-              height={rowLayout && rowLayout.heights[line.rawIndex]}
-              findRanges={findRanges ? findRanges[line.rawIndex] || null : null}
-              findActive={findMatch && findMatch.line === line.rawIndex ? findIndex : -1}
-            />
-          ))}
-          {virtualWindow.bottom > 0 && <div className="text-lines-spacer" style={{ height: virtualWindow.bottom }} />}
-        </div>
-        <div ref={overlayRef} className={"text-area-overlay" + (focused ? " m-hidden" : "")} dir={direction}>
-          {overlayContent}
-        </div>
+        <ScriptLines
+          linesRef={linesRef}
+          linesWithNums={linesWithNums}
+          virtualWindow={virtualWindow}
+          direction={direction}
+          currentLineIndex={context.state.currentLineIndex}
+          dispatch={context.dispatch}
+          renderHighlightedText={renderHighlightedText}
+          rowLayout={rowLayout}
+          findRanges={findRanges}
+          findActiveLine={findActiveLine}
+          findActiveOrder={findActiveOrder}
+        />
+        {overlayElement}
         <div ref={rowMirrorRef} className="text-area-overlay text-row-mirror" dir={direction} aria-hidden="true" />
         <textarea
           ref={textAreaRef}
