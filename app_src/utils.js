@@ -10,6 +10,7 @@ import { planAlignment } from "./oneClick/alignPlan";
 import { keepPastedTexts } from "./oneClick/pasteTargets";
 import { noteTourEvent } from "./tourEvents";
 import { queryPanel, panelElementById } from "./panelParts";
+import { buildWatcherCommand } from "./foregroundWatcherCommand";
 import { findNewerReleases, pickUpdateDownloadUrl } from "./updateLogic";
 import { installUpdateInPlace, uint8ToBase64 } from "./updateInstaller";
 import { UPDATE_TEST_CONFIG_FILE, parseUpdateTestConfig } from "./updateTestMode";
@@ -1058,6 +1059,8 @@ const foregroundWatcher = {
   restartTimer: null,
   child: null,
   stopped: false,
+  // A machine that refused the script file (execution policy): encoded command
+  fileRefused: false,
 };
 
 // The watcher is a real OS process, and CEP does not clean it up for us: the
@@ -1155,10 +1158,16 @@ const startForegroundWatcher = () => {
   const nodeRequire = (window.cep_node && window.cep_node.require) || (typeof window.require === "function" ? window.require : null);
   if (!nodeRequire) return;
   let spawn;
+  let node = null;
   try {
     spawn = nodeRequire("child_process").spawn;
   } catch (e) {
     return;
+  }
+  try {
+    node = { fs: nodeRequire("fs"), path: nodeRequire("path") };
+  } catch (e) {
+    // No file access: the watcher starts from the encoded command
   }
   // The loop ticks at 50ms for the mouse buttons, but the expensive part
   // (Get-Process) now only runs when the foreground window actually changes,
@@ -1195,11 +1204,13 @@ const startForegroundWatcher = () => {
   ].join(" ");
   foregroundWatcher.started = true;
   try {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", toBase64Utf16le(psScript)], {
+    const launch = buildWatcherCommand({ node, folder: path, script: psScript, encode: toBase64Utf16le, allowFile: !foregroundWatcher.fileRefused });
+    const child = spawn(launch.command, launch.args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
     foregroundWatcher.child = child;
+    let answered = false;
     // Button presses are one-shot events, so a chunk split mid-line can no
     // longer be dropped the way a repeated status line could be: buffer the
     // tail until its newline arrives.
@@ -1209,9 +1220,13 @@ const startForegroundWatcher = () => {
       if (pending.length > 8192) pending = pending.slice(-8192);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop();
+      if (lines.length) answered = true;
       lines.forEach(handleWatcherLine);
     });
     const scheduleRestart = () => {
+      // The script file ended without a line: refused, so the next start
+      // does without it
+      if (launch.usesFile && !answered) foregroundWatcher.fileRefused = true;
       if (foregroundWatcher.stopped) return;
       foregroundWatcher.child = null;
       foregroundWatcher.started = false;
