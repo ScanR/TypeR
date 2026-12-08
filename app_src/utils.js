@@ -834,12 +834,14 @@ const undoLastTextChange = (callback = () => {}) => {
 
 // Text of the active layer with its rendered line breaks: box text wraps
 // automatically and those wraps are invisible in textKey, so the host reads
-// them off a throwaway point-text copy of the layer
+// them off a throwaway point-text copy of the layer. Photoshop reports that
+// copy, and the bubble scans of the readings below, like selections of the
+// user's: paste on click leaves them alone (touchesSelection).
 const getActiveLayerRenderedText = (callback = () => {}) => {
   csInterface.evalScript("getRenderedTextLines()", trackHostAction((result) => {
     const data = safeJsonParse(result);
     callback(typeof data.text === "string" && data.text ? data.text : null);
-  }));
+  }, 15000, true));
 };
 
 // Rendered text of every visible text layer in the document, for the "learn
@@ -850,7 +852,7 @@ const getAllLayersRenderedTexts = (scanBubbles, callback = () => {}) => {
     const data = safeJsonParse(result);
     const entries = Array.isArray(data.entries) ? data.entries : [];
     callback(entries.filter((entry) => entry && typeof entry.text === "string" && entry.text));
-  }));
+  }, 2 * 60 * 1000, true));
 };
 
 // A training scan can take longer than a normal layer action on a large PSD.
@@ -858,7 +860,7 @@ const scanTextShapeRTraining = (path, callback = () => {}) => {
   csInterface.evalScript(`scanTextShapeRTraining(${JSON.stringify(path || "")})`, trackHostAction((result) => {
     const data = safeJsonParse(result, { error: "scanFailed" });
     callback(data && (data.error || Array.isArray(data.entries)) ? data : { error: "scanFailed" });
-  }, 10 * 60 * 1000));
+  }, 10 * 60 * 1000, true));
 };
 
 // onModeReset: the host found the selection tool on "Add to selection" (or
