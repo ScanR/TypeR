@@ -78,10 +78,11 @@ const getTextAreaSelectionRects = (textArea) => {
 
 // Extracted memoized line component to avoid re-rendering every line on each render
 const LineItem = React.memo(function LineItem({ line, direction, isCurrent, dispatch, renderHighlightedText, lineNum, height }) {
+  const pageMarker = line.isPage !== undefined ? line.isPage : parsePageMarker(line.rawText);
   const className = "text-line" +
     (line.ignore ? " m-empty" : "") +
     (isCurrent ? " m-current" : "") +
-    (parsePageMarker(line.rawText) ? " m-page" : "");
+    (pageMarker ? " m-page" : "");
 
   const handleSelect = React.useCallback(() => {
     dispatch({ type: "setCurrentLineIndex", index: line.rawIndex });
@@ -305,7 +306,7 @@ const TextBlock = React.memo(function TextBlock() {
     let image = context.state.images[0] || null;
     for (const line of context.state.lines) {
       if (line.ignore) {
-        const page = parsePageMarker(line.rawText);
+        const page = line.isPage !== undefined ? line.isPage : parsePageMarker(line.rawText);
         const pageImage = page
           ? getImageForPage(context.state.images, page, pageImageLookup)
           : null;
@@ -337,7 +338,7 @@ const TextBlock = React.memo(function TextBlock() {
     return context.state.lines.map((line) => {
       let lineNum;
       if (line.ignore) {
-        const page = parsePageMarker(line.rawText);
+        const page = line.isPage !== undefined ? line.isPage : parsePageMarker(line.rawText);
         const currentImage = page
           ? getImageForPage(context.state.images, page, pageImageLookup)
           : null;

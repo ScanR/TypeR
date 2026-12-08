@@ -498,14 +498,6 @@ const baseReducer = (state, action) => {
 
     case "setText": {
       newState.text = normalizeLineBreaks(action.text ?? "");
-      // A script with page markers but no linked pages: point to the page sync
-      if (
-        !state.seenFeatureTips?.pageSync &&
-        !newState.images.length &&
-        String(action.text || "").split(/\r?\n/).some((line) => parsePageMarker(line))
-      ) {
-        Object.assign(newState, showFeatureTip(newState, "pageSync"));
-      }
       break;
     }
 
@@ -1630,14 +1622,21 @@ const baseReducer = (state, action) => {
   if (incrementalUsedStyleUpdate) {
     const usedLineStyles = newState.usedLineStyles || {};
     const prevLines = state.lines;
-    const stylesById = new Map(newState.styles.map((style) => [style.id, style]));
+    const findStyleById = (styleId) => {
+      if (!styleId) return null;
+      const styles = newState.styles;
+      for (let i = 0; i < styles.length; i++) {
+        if (styles[i].id === styleId) return styles[i];
+      }
+      return null;
+    };
     let nextLines = null;
     for (let t = 0; t < changedUsedLineIndices.length; t++) {
       const idx = changedUsedLineIndices[t];
       const base = (nextLines || prevLines)[idx];
       if (!base) continue;
       const entry = usedLineStyles[idx];
-      const nextUsed = entry && entry.rawText === base.rawText ? (stylesById.get(entry.styleId) || null) : null;
+      const nextUsed = entry && entry.rawText === base.rawText ? findStyleById(entry.styleId) : null;
       if (base.usedStyle !== nextUsed) {
         if (!nextLines) nextLines = prevLines.slice();
         nextLines[idx] = { ...base, usedStyle: nextUsed };
@@ -1686,15 +1685,24 @@ const baseReducer = (state, action) => {
     const rawLines = newState.text ? newState.text.split("\n") : [];
     let lastTextLine = null;
     let previousStyle = null;
+    let hasPageMarker = false;
+    const hasImages = newState.images.length > 0;
+    const ignoreLinePrefixes = newState.ignoreLinePrefixes || [];
     const usedLineStyles = newState.usedLineStyles || {};
-    const stylesById = new Map(newState.styles.map((style) => [style.id, style]));
-    const getUsedStyle = (rawIndex, rawText) => {
-      const usedLineStyle = usedLineStyles[rawIndex];
-      if (!usedLineStyle || usedLineStyle.rawText !== rawText) return null;
-      return stylesById.get(usedLineStyle.styleId) || null;
-    };
-    const nextLines = rawLines.map((rawText, rawIndex) => {
-      const ignorePrefix = newState.ignoreLinePrefixes.find((pr) => rawText.startsWith(pr)) || "";
+    const stylesById = new Map();
+    for (let i = 0; i < newState.styles.length; i++) {
+      stylesById.set(newState.styles[i].id, newState.styles[i]);
+    }
+    const nextLines = new Array(rawLines.length);
+    for (let rawIndex = 0; rawIndex < rawLines.length; rawIndex++) {
+      const rawText = rawLines[rawIndex];
+      let ignorePrefix = "";
+      for (let p = 0; p < ignoreLinePrefixes.length; p++) {
+        if (rawText.startsWith(ignoreLinePrefixes[p])) {
+          ignorePrefix = ignoreLinePrefixes[p];
+          break;
+        }
+      }
       const hasStylePrefix = findPrefixMatch(stylePrefixIndex, rawText);
 
       let stylePrefix = "";
@@ -1707,17 +1715,21 @@ const baseReducer = (state, action) => {
         stylePrefix = hasStylePrefix.prefix;
         style = hasStylePrefix.style;
       }
-      const usedStyle = getUsedStyle(rawIndex, rawText);
+      const usedEntry = usedLineStyles[rawIndex];
+      const usedStyle = usedEntry && usedEntry.rawText === rawText ? (stylesById.get(usedEntry.styleId) || null) : null;
 
-      let text = rawText.replace(ignorePrefix, "").replace(stylePrefix, "");
+      let text = rawText;
+      if (ignorePrefix) text = text.replace(ignorePrefix, "");
+      if (stylePrefix) text = text.replace(stylePrefix, "");
       if (ignoreTagsRegex) {
         ignoreTagsRegex.lastIndex = 0;
         text = text.replace(ignoreTagsRegex, "");
       }
       text = text.trim();
       const isPage = parsePageMarker(rawText);
+      if (isPage) hasPageMarker = true;
       const ignore = !!ignorePrefix || !text || isPage;
-      if (isPage && newState.images.length && lastTextLine) lastTextLine.last = true;
+      if (isPage && hasImages && lastTextLine) lastTextLine.last = true;
       const lineNumberState = getNextLineNumberState({
         linesCounter,
         isPage,
@@ -1726,19 +1738,19 @@ const baseReducer = (state, action) => {
       });
       linesCounter = lineNumberState.linesCounter;
       const index = lineNumberState.index;
-      const line = { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, index, text };
+      const line = { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, isPage, index, text };
       if (!line.ignore) lastTextLine = line;
       if (!line.ignore && (line.usedStyle || line.style)) {
         previousStyle = line.usedStyle || line.style;
       }
-      return line;
-    });
-    // Reuse previous line objects when nothing changed so memoized line
-    // components skip re-rendering (e.g. selecting a style rebuilds lines
-    // but most of them are identical)
+      nextLines[rawIndex] = line;
+    }
+    // Reuse previous line objects in place when nothing changed so memoized
+    // line components skip re-rendering without allocating a second array.
     const prevLines = state.lines || [];
-    newState.lines = nextLines.map((line) => {
-      const prev = prevLines[line.rawIndex];
+    for (let i = 0; i < nextLines.length; i++) {
+      const line = nextLines[i];
+      const prev = prevLines[i];
       if (
         prev &&
         prev.rawIndex === line.rawIndex &&
@@ -1748,14 +1760,19 @@ const baseReducer = (state, action) => {
         prev.style === line.style &&
         prev.usedStyle === line.usedStyle &&
         prev.ignore === line.ignore &&
+        prev.isPage === line.isPage &&
         prev.index === line.index &&
         prev.text === line.text &&
         prev.last === line.last
       ) {
-        return prev;
+        nextLines[i] = prev;
       }
-      return line;
-    });
+    }
+    newState.lines = nextLines;
+    // A script with page markers but no linked pages: point to the page sync
+    if (action.type === "setText" && !state.seenFeatureTips?.pageSync && !hasImages && hasPageMarker) {
+      Object.assign(newState, showFeatureTip(newState, "pageSync"));
+    }
   }
 
   // Phase 3: Update currentLine (when lines or line index changed)

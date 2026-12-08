@@ -97,7 +97,6 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     multiBubbleMode: state.multiBubbleMode,
     storedSelections: state.storedSelections,
     modalType: state.modalType,
-    lines: state.lines,
     styles: state.styles,
     textScale: state.textScale,
     pastePointText: state.pastePointText,
@@ -804,7 +803,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     if (!selection) return;
     const currentLineIndex = context.state.currentLineIndex;
     const nextLine = context.state.multiBubbleMode
-      ? getNextUsableLineIndex(context.state.lines || [], currentLineIndex)
+      ? getNextUsableLineIndex((context.getState().lines) || [], currentLineIndex)
       : { index: currentLineIndex, advanced: false };
     context.dispatch({
       type: "addSelectionBatch",
@@ -899,7 +898,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
 
             storedHashSet.add(selectionHash);
             entries.push({ selection: trigger ? { ...cleanSelection, trigger } : cleanSelection, lineIndex: nextLineIndex });
-            const nextLine = getNextUsableLineIndex(context.state.lines || [], nextLineIndex);
+            const nextLine = getNextUsableLineIndex((context.getState().lines) || [], nextLineIndex);
             nextLineIndex = nextLine.index;
             if (!nextLine.advanced) {
               break;
@@ -931,7 +930,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
         }
       }
     }, () => context.dispatch({ type: "showNotice", text: locale.multiBubbleNewSelectionMode, kind: "warning" }));
-  }, [context.state.multiBubbleMode, context.state.modalType, context.state.storedSelections, context.state.currentLineIndex, context.state.lines, showShiftTip]);
+  }, [context.state.multiBubbleMode, context.state.modalType, context.state.storedSelections, context.state.currentLineIndex, showShiftTip]);
   selectionCheckCallbackRef.current = checkForSelectionChange;
 
   React.useEffect(() => {

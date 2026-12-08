@@ -536,24 +536,49 @@ const findUnescapedToken = (text, token, start) => {
   return index;
 };
 
+const MARKDOWN_MARKER_BY_TOKEN = {
+  "***": MARKDOWN_MARKERS[0],
+  "___": MARKDOWN_MARKERS[1],
+  "**": MARKDOWN_MARKERS[2],
+  "__": MARKDOWN_MARKERS[3],
+  "*": MARKDOWN_MARKERS[4],
+  "_": MARKDOWN_MARKERS[5],
+};
+const MARKDOWN_TOKEN_RE = /\*{1,3}|_{1,3}/g;
+
 const findNextMarker = (text, start) => {
-  let best = null;
-  for (const marker of MARKDOWN_MARKERS) {
-    const index = findUnescapedToken(text, marker.token, start);
-    if (index === -1) continue;
-    if (!best || index < best.index || (index === best.index && marker.token.length > best.marker.token.length)) {
-      best = { index, marker };
+  MARKDOWN_TOKEN_RE.lastIndex = start;
+  let match;
+  while ((match = MARKDOWN_TOKEN_RE.exec(text)) !== null) {
+    const index = match.index;
+    if (isEscapedMarkdown(text, index)) {
+      MARKDOWN_TOKEN_RE.lastIndex = index + 1;
+      continue;
     }
+    return { index, marker: MARKDOWN_MARKER_BY_TOKEN[match[0]] };
   }
-  return best;
+  return null;
 };
 
 const unescapeMarkdownText = (text) => {
+  if (text.indexOf("\\") === -1) return text;
   return text.replace(/\\\\/g, "\\").replace(/\\\*/g, "*").replace(/\\_/g, "_");
 };
 
 const parseMarkdownRuns = (input) => {
   const text = typeof input === "string" ? input : "";
+  if (!text) {
+    return { text: "", runs: [], hasFormatting: false, overlaySegments: [] };
+  }
+  // Fast path: plain text without any markdown or escape characters
+  if (text.indexOf("*") === -1 && text.indexOf("_") === -1 && text.indexOf("\\") === -1) {
+    return {
+      text,
+      runs: [{ text, bold: false, italic: false }],
+      hasFormatting: false,
+      overlaySegments: [{ text, bold: false, italic: false, hidden: false, marker: undefined }],
+    };
+  }
   const runs = [];
   const overlaySegments = [];
 
@@ -587,6 +612,10 @@ const parseMarkdownRuns = (input) => {
 
   const pushOverlayText = (segment, style) => {
     if (!segment) return;
+    if (segment.indexOf("\\") === -1) {
+      pushOverlaySegment(segment, style, false);
+      return;
+    }
     let buffer = "";
     for (let i = 0; i < segment.length; i++) {
       const char = segment[i];
