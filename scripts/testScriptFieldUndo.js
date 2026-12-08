@@ -104,6 +104,21 @@ assert.deepStrictEqual(changedRange("abc", ""), { start: 0, end: 3, text: "" });
   assert.strictEqual(replaceUndoable(null, 0, 0, "x", makeField("").doc), false);
 }
 
+// Reported: a script copied from a document viewer was cut in the script
+// field. An HTML copy that lacks a part of the plain text is not used: the
+// field pastes the plain text itself, whole.
+{
+  const { markdownKeepsPlainText } = load("app_src/markdownFormatting.js");
+  const plain = "## Página 1\n()Ei, é o Uyun!\nCom um amigo.\nNossa, com essa cara ele devia ser muito mais famoso.";
+  assert.strictEqual(markdownKeepsPlainText("## Página 1\n()Ei, é o **Uyun**!\nCom um amigo.\nNossa, com essa cara ele devia ser muito mais famoso.", plain), true, "formatting adds marks only");
+  assert.strictEqual(markdownKeepsPlainText("## Página 1\n\n()Ei, é o Uyun!\n\nCom um amigo.\n\nNossa, com essa cara ele devia ser muito mais famoso.", plain), true, "paragraph spacing differs");
+  assert.strictEqual(markdownKeepsPlainText("## Página 1\n()Ei, é o Uyun!\nCom um amigo.\nNossa, com essa cara e", plain), false, "a cut HTML copy");
+  assert.strictEqual(markdownKeepsPlainText("", plain), false);
+  assert.strictEqual(markdownKeepsPlainText("**x**", ""), true, "no plain text to compare with");
+  assert(/if \(!markdownKeepsPlainText\(markdown, plainText\)\) return;\s*event\.preventDefault\(\);/.test(fs.readFileSync(path.join(__dirname, "..", "app_src/components/textBlock/textBlock.jsx"), "utf8")),
+    "decided before the native paste is prevented");
+}
+
 // The script field goes through it for the formatted paste and the buttons
 const textBlock = fs.readFileSync(path.join(__dirname, "..", "app_src/components/textBlock/textBlock.jsx"), "utf8");
 assert(/if \(replaceUndoable\(textArea, start, end, markdown\)\) return;\s*const nextText = /.test(textBlock), "the formatted paste");

@@ -9,7 +9,7 @@ import config from "../../config";
 import { nativeAlert, locale, setActiveLayerText, resizeTextArea, scrollToLine, openFile, convertHtmlToMarkdown, parseMarkdownRuns } from "../../utils";
 import { useContext } from "../../context";
 import { notePerfRender } from "../../perfDebug";
-import { formatMarkdownSelection } from "../../markdownFormatting";
+import { formatMarkdownSelection, markdownKeepsPlainText } from "../../markdownFormatting";
 import { changedRange, replaceUndoable } from "../../textAreaEdit";
 import { createPageImageLookup, getImageForPage } from "../../pageImageMapping";
 import { practiceTabIds, whatsNewSession } from "../../whatsNewSession";
@@ -490,6 +490,8 @@ const TextBlock = React.memo(function TextBlock() {
       if (!markdown) return;
       const plainText = clipboard.getData("text/plain") || "";
       if (markdown === plainText) return;
+      // An HTML copy that lacks a part of the text: the plain paste has it all
+      if (!markdownKeepsPlainText(markdown, plainText)) return;
 
       event.preventDefault();
       const currentText = context.state.text || "";
