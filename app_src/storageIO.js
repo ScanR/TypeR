@@ -86,33 +86,45 @@ const replaceInPlace = (path, text, nodeFs) => {
   nodeFs.writeFileSync(path, text, 'utf8');
   if (nodeFs.readFileSync(path, 'utf8') !== text) throw new Error('writeVerificationFailed');
 };
-const writeText = (path, text, api, nodeFs) => {
-  if (nodeFs) {
-    const temporary = path + '.tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+const writeWithNode = (path, text, nodeFs) => {
+  const temporary = path + '.tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  try {
+    // fsync the temporary file before atomic replacement of the destination.
+    const fd = nodeFs.openSync(temporary, 'wx');
+    try { nodeFs.writeFileSync(fd, text, 'utf8'); nodeFs.fsyncSync(fd); }
+    finally { nodeFs.closeSync(fd); }
     try {
-      // fsync the temporary file before atomic replacement of the destination.
-      const fd = nodeFs.openSync(temporary, 'wx');
-      try { nodeFs.writeFileSync(fd, text, 'utf8'); nodeFs.fsyncSync(fd); }
-      finally { nodeFs.closeSync(fd); }
-      try {
-        nodeFs.renameSync(temporary, path);
-      } catch (renameError) {
-        // Windows refuses to replace a file that is read-only or that another
-        // program (antivirus, indexer, sync client) holds open. Overwriting it
-        // in place still works there, and the caller kept a valid .bak first.
-        try { replaceInPlace(path, text, nodeFs); } catch (error) { throw renameError; }
-      }
-    } finally {
-      try { nodeFs.unlinkSync(temporary); } catch (error) { /* Already renamed or not created. */ }
+      nodeFs.renameSync(temporary, path);
+    } catch (renameError) {
+      // Windows refuses to replace a file that is read-only or that another
+      // program (antivirus, indexer, sync client) holds open. Overwriting it
+      // in place still works there, and the caller kept a valid .bak first.
+      try { replaceInPlace(path, text, nodeFs); } catch (error) { throw renameError; }
     }
-    return;
+  } finally {
+    try { nodeFs.unlinkSync(temporary); } catch (error) { /* Already renamed or not created. */ }
   }
-  // Older CEP-only hosts have no rename API. Keep the valid .bak before using
-  // their write API and verify the result, so an interrupted write is recoverable.
+};
+// Keep the valid .bak before using the CEP write API and verify the result,
+// so an interrupted write is recoverable.
+const writeWithApi = (path, text, api) => {
   const result = api.writeFile(path, text);
   if (!result || result.err) throw new Error('writeFailed' + (result && result.err ? ' ' + result.err : ''));
   const check = api.readFile(path);
   if (!check || check.err || check.data !== text) throw new Error('writeVerificationFailed');
+};
+const writeText = (path, text, api, nodeFs) => {
+  // Older CEP-only hosts have no rename API
+  if (!nodeFs) { writeWithApi(path, text, api); return; }
+  try {
+    writeWithNode(path, text, nodeFs);
+  } catch (nodeError) {
+    // Node does not find some folders the CEP file API reads and writes
+    // (reported as ENOENT, which blocked every save and import): the save
+    // goes through that API then, as it did before Node was used.
+    if (!api || typeof api.writeFile !== 'function') throw nodeError;
+    try { writeWithApi(path, text, api); } catch (error) { throw nodeError; }
+  }
 };
 // Refreshing the backup doubles the disk work of a save, and autosave runs
 // while the user types. Atomic writes keep the main file valid, so a backup
