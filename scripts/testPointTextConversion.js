@@ -122,6 +122,32 @@ for (const name of ["_pointTextByDom", "_pointTextByAction", "_convertUntil", "_
   assert(!(/&&/.test(text) && /\|\|/.test(text)), name + " mixes && and ||");
 }
 
+// Smart Paste gives each text its own type (the style it is pasted with,
+// else the setting): the commit converts each one accordingly
+{
+  const { box } = makeCepHost("works", "works");
+  const placed = [];
+  box._smartPlaceText = (session, pointText) => { placed.push([session.name, pointText]); return placed.length; };
+  const run = (data) => {
+    placed.length = 0;
+    box._hostState.smartCommit = { data, layerIds: [], error: null };
+    box._smartPasteCommitRun();
+    assert.strictEqual(box._hostState.smartCommit.error, null);
+    return placed.slice();
+  };
+  const plan = {};
+  assert.deepStrictEqual(run({ pointText: false, sessions: [{ name: "a", plan, pointText: true }, { name: "b", plan, pointText: false }, { name: "c", plan }] }),
+    [["a", true], ["b", false], ["c", false]]);
+  assert.deepStrictEqual(run({ pointText: true, sessions: [{ name: "a", plan, pointText: false }, { name: "b", plan }] }),
+    [["a", false], ["b", true]], "a session without a type has the request's");
+}
+{
+  const smartPasteHost = fs.readFileSync(path.join(root, "uxp-src/host/smartPaste.js"), "utf8");
+  assert(/placeText\(session, session\.pointText === undefined \? !!prepared\.pointText : !!session\.pointText, resolution\)/.test(smartPasteHost),
+    "UXP: the commit places each text with its own type");
+  assert(/\} else \{\s*host\._changeToPointText\(\);/.test(smartPasteHost), "UXP: a point text goes through the checked conversion");
+}
+
 /* ------------------- UXP: uxp-src/host/photoshop.js ------------------- */
 
 // set: what Photoshop does with each value of the textType enumeration:

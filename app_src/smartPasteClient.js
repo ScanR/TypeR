@@ -7,7 +7,7 @@
 import {
   buildRichTextPayload, createTextLayerInSelection, createTextLayersInStoredSelections, csInterface, getUserFonts, locale, safeJsonParse, trackHostAction,
 } from "./utils";
-import { getScaledStyle, resolveStylePointText } from "./textLayerPayload";
+import { getScaledStyle } from "./textLayerPayload";
 import { parsePageMarker } from "./pageMarker";
 import { prepareSmartPaste } from "./oneClick/smartPaste";
 import { rememberPasteTargets } from "./oneClick/pasteTargets";
@@ -140,7 +140,8 @@ export const buildSmartPasteRequest = (state, trigger, options = {}) => {
         readingOrder: state.readingOrder === "ltr" ? "ltr" : "rtl",
         padding: state.internalPadding || 0,
         keepSize: options.preserveActiveTextSize === true,
-        pointText: resolveStylePointText(state.currentStyle, state.pastePointText),
+        // The setting; each line's own style decides before it (smartPaste.js)
+        pointText: !!state.pastePointText,
       },
     },
   };

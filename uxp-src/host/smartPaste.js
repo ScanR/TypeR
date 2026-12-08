@@ -647,7 +647,8 @@ async function commitSessions(prepared, modalContext) {
         }
       }
       if (!deselected) play({ _obj: "set", _target: [SELECTION], to: { _enum: "ordinal", _value: "none" } });
-      layerIds.push(placeText(session, prepared.pointText, resolution));
+      // Each text has its own type; a request without one has the setting
+      layerIds.push(placeText(session, session.pointText === undefined ? !!prepared.pointText : !!session.pointText, resolution));
     }
   });
   if (modalContext) await runCommit(modalContext);

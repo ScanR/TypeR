@@ -28,6 +28,7 @@ import { planBubbleText, planChamberText, NoPlacementError } from "./layout";
 import { breakPointsFor } from "./hyphenation";
 import { typeResolution } from "./textGraph";
 import { clearGeometryCaches } from "./geometry";
+import { resolveStylePointText } from "../textLayerPayload";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -263,6 +264,9 @@ export const prepareSmartPaste = async (request, adapter) => {
     }
     sessions.push({
       plan: sessionPlan(chamber),
+      // The style this line is pasted with decides, like the classic paste:
+      // "Point text" or "Paragraph text", else the setting
+      pointText: resolveStylePointText(picked.style, !!settings.pointText),
       text: {
         params: text.params,
         renderedText: text.renderedText,

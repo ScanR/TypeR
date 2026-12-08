@@ -182,6 +182,21 @@ const linesInside = (session) => {
   assert.strictEqual(single.sessions[0].text.params.layerText.paragraphStyleRange[0].paragraphStyle.alignment, "center");
   linesInside(single.sessions[0]);
 
+  // Text type (issue #221, "the pasted text stays a paragraph"): the style
+  // the line is pasted with decides, else the "point text" setting
+  const typeOf = async (textType, pointText) => (await prepareSmartPaste({
+    trigger: { source: "wand", x: 600, y: 500 },
+    lines: [line("Bonjour", { ...style("regular", 24), ...(textType ? { textType } : {}) })],
+    roleStyles: {},
+    settings: { distribute: true, hyphenation: "off", minScale: 0.7, ...(pointText === undefined ? {} : { pointText }) },
+  }, adapterFor(ovalInput))).sessions[0].pointText;
+  assert.strictEqual(single.sessions[0].pointText, false, "paragraph text by default");
+  assert.strictEqual(await typeOf(null, true), true, "the setting");
+  assert.strictEqual(await typeOf("inherit", true), true, "a style that inherits has the setting");
+  assert.strictEqual(await typeOf("inherit", false), false);
+  assert.strictEqual(await typeOf("point", false), true, "a point text style, whatever the setting");
+  assert.strictEqual(await typeOf("paragraph", true), false, "a paragraph style, whatever the setting");
+
   // A double space typed in the script is a break like any other: the same
   // line count and size as with single spaces
   const doubled = ellipseNodes(600, 500, 95, 110);

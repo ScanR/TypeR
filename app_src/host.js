@@ -6098,7 +6098,8 @@ function _smartPasteCommitRun() {
         }
       }
       try { app.activeDocument.selection.deselect(); } catch (deselectError) {}
-      var id = _smartPlaceText(sessions[i], !!state.data.pointText);
+      // Each text has its own type; a request without one has the setting
+      var id = _smartPlaceText(sessions[i], sessions[i].pointText === undefined ? !!state.data.pointText : !!sessions[i].pointText);
       state.layerIds.push(id);
     }
   } catch (runError) {

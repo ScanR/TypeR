@@ -113,6 +113,12 @@ const baseState = () => ({
   assert.deepStrictEqual(request.settings, {
     autoClean: true, distribute: true, minScale: 0.8, hyphenation: "fr", direction: "rtl", readingOrder: "rtl", padding: 4, keepSize: true, pointText: false,
   });
+  // The text type sent is the setting: each line's own style decides before
+  // it in the engine, so a "Paragraph text" selected style does not turn the
+  // lines of other styles into paragraphs
+  assert.strictEqual(client.buildSmartPasteRequest({ ...state, pastePointText: true }, null).request.settings.pointText, true);
+  assert.strictEqual(client.buildSmartPasteRequest({ ...state, pastePointText: true, currentStyle: { ...state.currentStyle, textType: "paragraph" } }, null).request.settings.pointText, true);
+  assert.strictEqual(client.buildSmartPasteRequest({ ...state, pastePointText: true, currentStyle: { ...state.currentStyle, textType: "paragraph" } }, null).request.lines[0].style.textType, "paragraph");
   // The reading order of the page is its own setting, not the text direction
   assert.strictEqual(client.buildSmartPasteRequest({ ...state, direction: "ltr" }, null).request.settings.readingOrder, "rtl", "manga by default");
   assert.strictEqual(client.buildSmartPasteRequest({ ...state, readingOrder: "ltr" }, null).request.settings.readingOrder, "ltr", "comics and manhwa");
