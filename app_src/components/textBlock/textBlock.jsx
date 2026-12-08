@@ -10,6 +10,7 @@ import { nativeAlert, locale, setActiveLayerText, resizeTextArea, scrollToLine, 
 import { useContext } from "../../context";
 import { notePerfRender } from "../../perfDebug";
 import { formatMarkdownSelection } from "../../markdownFormatting";
+import { changedRange, replaceUndoable } from "../../textAreaEdit";
 import { createPageImageLookup, getImageForPage } from "../../pageImageMapping";
 import { practiceTabIds, whatsNewSession } from "../../whatsNewSession";
 import { measureRows, rowLayoutKey, rowStyleHeight, sameRowHeights } from "./rowLayout";
@@ -495,6 +496,8 @@ const TextBlock = React.memo(function TextBlock() {
       const textArea = textAreaRef.current;
       const start = textArea ? textArea.selectionStart : currentText.length;
       const end = textArea ? textArea.selectionEnd : currentText.length;
+      // Typed into the field, so that Ctrl+Z undoes this paste and nothing else
+      if (replaceUndoable(textArea, start, end, markdown)) return;
       const nextText = currentText.slice(0, start) + markdown + currentText.slice(end);
       context.dispatch({ type: "setText", text: nextText });
       requestAnimationFrame(() => {
@@ -535,7 +538,8 @@ const TextBlock = React.memo(function TextBlock() {
         textArea.selectionEnd,
         format
       );
-      context.dispatch({ type: "setText", text: result.text });
+      const edit = changedRange(context.state.text || "", result.text);
+      if (!replaceUndoable(textArea, edit.start, edit.end, edit.text)) context.dispatch({ type: "setText", text: result.text });
       setSelection({ start: result.selectionStart, end: result.selectionEnd });
       requestAnimationFrame(() => {
         if (!textAreaRef.current) return;
