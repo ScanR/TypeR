@@ -127,6 +127,77 @@ if (typeof jamText !== 'object')
          *     }
          * );
          */
+        // Photoshop 2026 reports some RGB text colors as unit floats (redFloat,
+        // greenFloat, blueFloat) instead of 0-255 components. Written back as
+        // they are, they made a color without a class, which Photoshop refuses
+        // ("program error" when pasting or applying a style). They are read and
+        // written as 0-255 RGB, like the UXP host does (uxp-src/host/jamText.js).
+        function floatChannel (component)
+        {
+            var number = Number (component);
+            if (!isFinite (number))
+            {
+                return 0;
+            }
+            return Math.max (0, Math.min (255, number * 255));
+        }
+        function normalizeFloatColor (value)
+        {
+            if (!value || (typeof value !== 'object') || !("redFloat" in value) || ("red" in value))
+            {
+                return value;
+            }
+            var result = { };
+            for (var key in value)
+            {
+                if (value.hasOwnProperty (key))
+                {
+                    if (key === "redFloat")
+                    {
+                        result["red"] = floatChannel (value["redFloat"]);
+                    }
+                    else if (key === "greenFloat")
+                    {
+                        result["green"] = floatChannel (value["greenFloat"]);
+                    }
+                    else if (key === "blueFloat")
+                    {
+                        result["blue"] = floatChannel (value["blueFloat"]);
+                    }
+                    else
+                    {
+                        result[key] = value[key];
+                    }
+                }
+            }
+            return result;
+        }
+        function normalizeFloatColors (node)
+        {
+            if (!node || (typeof node !== 'object'))
+            {
+                return;
+            }
+            for (var key in node)
+            {
+                if (node.hasOwnProperty (key))
+                {
+                    var value = node[key];
+                    if (value && (typeof value === 'object'))
+                    {
+                        if ((key === "color") || (key === "strokeColor"))
+                        {
+                            node[key] = normalizeFloatColor (value);
+                        }
+                        else
+                        {
+                            normalizeFloatColors (value);
+                        }
+                    }
+                }
+            }
+        }
+        //
         jamText.toLayerTextObject = function (layerText)
         {
             var typeUnit;
@@ -360,6 +431,7 @@ if (typeof jamText !== 'object')
                                 break;
                             case "color":
                             case "strokeColor":
+                                value = normalizeFloatColor (value);
                                 var colorClass;
                                 if ((("book" in value) && ("name" in value)) || (("bookID" in value) && ("bookKey" in value)))
                                 {
@@ -385,7 +457,11 @@ if (typeof jamText !== 'object')
                                 {
                                     colorClass = "RGBColor";
                                 }
-                                typedValue = [ "<object>", [ colorClass, restoreDesc (value) ] ];
+                                // A color of no known class is left out: the text keeps the one it has
+                                if (colorClass)
+                                {
+                                    typedValue = [ "<object>", [ colorClass, restoreDesc (value) ] ];
+                                }
                                 break;
                             case "textClickPoint":
                                 typedValue = [ "<object>", [ "point", restoreDesc (value, "percentUnit") ] ];
@@ -510,6 +586,7 @@ if (typeof jamText !== 'object')
                 return result;
             }
             layerText["layerText"] = jamEngine.simplifyObject (layerTextObject, getUnitsHook, alreadyNormalized);
+            normalizeFloatColors (layerText["layerText"]);
             if (typeUnit)
             {
                 layerText["typeUnit"] = typeUnit;
