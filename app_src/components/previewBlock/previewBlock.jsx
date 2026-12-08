@@ -1246,6 +1246,9 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     !inlineLayerSource.loading &&
     !batchRun;
 
+  // The panel follows its interface language: the previewed text keeps the
+  // text direction, like the script and its lines (textBlock)
+  const textDirection = context.state.direction === "rtl" ? "rtl" : "ltr";
   return (
     <React.Fragment>
       <style type="text/css">{fontPreviewRegistry.css}</style>
@@ -1501,7 +1504,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
                     style={inlinePreviewStyleObject}
                   >
                     {variant.lines.map((variantLine, lineIndex) => (
-                      <span key={`${variant.id}-${lineIndex}`} className="preview-textshaper-line">
+                      <span key={`${variant.id}-${lineIndex}`} className="preview-textshaper-line" dir={textDirection}>
                         {renderMarkdownText(variantLine)}
                       </span>
                     ))}
@@ -1532,7 +1535,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
                 <FiArrowRightCircle size={16} className={context.state.keepSizeHeld ? "m-keep-size" : ""} onClick={insertStyledText} title={`${withShortcutHint(locale.insertStyledText, context.state.shortcut.apply)}\n${withShortcutHint(locale.shortcut_keepTextSizeDescr || "Hold to keep the selected text layer size", context.state.shortcut.keepTextSize)}`} />
               </div>
             </div>
-            <div className="preview-line-text" style={previewStyleObject}>
+            <div className="preview-line-text" dir={textDirection} style={previewStyleObject}>
               <span style={{ fontFamily: previewStyleObject.fontFamily }}>
                 {renderMarkdownText(line.text || "")}
               </span>
