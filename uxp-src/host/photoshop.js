@@ -297,6 +297,11 @@ function _overrideStyleTextSize(style, size) {
   return style;
 }
 
+function _documentDimensionPixels(value, resolution) {
+  if (value && typeof value === "object" && value._unit === "pixelsUnit") return value._value;
+  return (unitValue(value) * resolution) / 72;
+}
+
 function _getDocumentMetrics() {
   const replies = getMany([
     [{ _property: "width" }, TARGET_DOCUMENT],
@@ -308,13 +313,9 @@ function _getDocumentMetrics() {
   }
   const resolution = unitValue(replies[2] && replies[2].resolution);
   // Document width/height come back in points (distance units at 72 dpi)
-  const toPixels = (value) => {
-    if (value && typeof value === "object" && value._unit === "pixelsUnit") return value._value;
-    return (unitValue(value) * resolution) / 72;
-  };
   return {
-    width: toPixels(replies[0] && replies[0].width),
-    height: toPixels(replies[1] && replies[1].height),
+    width: _documentDimensionPixels(replies[0] && replies[0].width, resolution),
+    height: _documentDimensionPixels(replies[1] && replies[1].height, resolution),
     resolution,
   };
 }
@@ -356,16 +357,18 @@ function _punctuationOnlyBoxDimensions(dimensions, data) {
   return { width: dimensions.width * scale, height: dimensions.height * scale };
 }
 
-function _resolveStyleSizeForDocument(style) {
+function _resolveStyleSizeForDocument(style, knownPageWidth) {
   if (!style || style.autoSizeByPageWidth !== true || !hasDocument()) return style;
   const presets = style.sizePresets;
   if (!presets || presets.length < 2) return style;
 
-  let pageWidth;
-  try {
-    pageWidth = _getDocumentPixelSize().width;
-  } catch (widthError) {
-    return style;
+  let pageWidth = knownPageWidth;
+  if (!(pageWidth > 0)) {
+    try {
+      pageWidth = _getDocumentPixelSize().width;
+    } catch (widthError) {
+      return style;
+    }
   }
   if (isNaN(pageWidth) || pageWidth <= 0) return style;
 
@@ -737,6 +740,28 @@ function _modifySelectionBounds(amount) {
   play({ _obj: amount > 0 ? "expand" : "contract", by: px(Math.abs(amount)) });
 }
 
+function _modifySelectionBoundsAndRead(amount) {
+  if (amount == 0) return _getCurrentSelectionBounds();
+  const replies = playMany([
+    { _obj: amount > 0 ? "expand" : "contract", by: px(Math.abs(amount)) },
+    { _obj: "get", _target: [{ _property: "selection" }, TARGET_DOCUMENT] },
+  ]);
+  const doc = replies && replies[1];
+  if (doc && doc.selection) return _getBoundsFromDescriptor(doc.selection);
+  return undefined;
+}
+
+function _restoreAndDeleteTempSelectionChannel() {
+  try {
+    playMany([
+      { _obj: "set", _target: [SELECTION], to: { _ref: "channel", _name: _TEMP_SELECTION_CHANNEL } },
+      { _obj: "delete", _target: [{ _ref: "channel", _name: _TEMP_SELECTION_CHANNEL }] },
+    ]);
+  } catch (restoreError) {
+    _deleteTempSelectionChannel();
+  }
+}
+
 function _deleteTempSelectionChannel() {
   try {
     play({ _obj: "delete", _target: [{ _ref: "channel", _name: _TEMP_SELECTION_CHANNEL }] });
@@ -777,15 +802,11 @@ function _getAdjustedSelectionBounds(bounds, amount) {
 
   let adjusted = null;
   try {
-    _modifySelectionBounds(amount);
-    adjusted = _getCurrentSelectionBounds();
+    adjusted = _modifySelectionBoundsAndRead(amount);
   } catch (error2) {
     adjusted = null;
   } finally {
-    try {
-      _loadTempSelectionChannel();
-    } catch (restoreError) {}
-    _deleteTempSelectionChannel();
+    _restoreAndDeleteTempSelectionChannel();
   }
 
   if (!adjusted) return _getAdjustedSelectionBoundsFallback(bounds, amount);
@@ -867,11 +888,9 @@ function _getAdaptiveOpenedSelectionBounds(bounds, holes) {
       let candidate = null;
       _fillSelectionHoles(holes, bounds);
       try {
-        _modifySelectionBounds(-attemptRadius);
-        const contracted = _getCurrentSelectionBounds();
+        const contracted = _modifySelectionBoundsAndRead(-attemptRadius);
         if (contracted && contracted.width > 1 && contracted.height > 1) {
-          _modifySelectionBounds(attemptRadius);
-          candidate = _getCurrentSelectionBounds();
+          candidate = _modifySelectionBoundsAndRead(attemptRadius);
         }
       } catch (openError) {
         candidate = null;
@@ -884,10 +903,7 @@ function _getAdaptiveOpenedSelectionBounds(bounds, holes) {
       }
     }
   } finally {
-    try {
-      _loadTempSelectionChannel();
-    } catch (restoreError) {}
-    _deleteTempSelectionChannel();
+    _restoreAndDeleteTempSelectionChannel();
   }
 
   return opened || bounds;
@@ -942,7 +958,7 @@ function _calculateSelectionDimensions(selection, padding, vertical) {
   };
 }
 
-function _resizeTextBoxToContent(width, currentBounds, knownSize, knownVertical, resolution) {
+function _resizeTextBoxToContent(width, currentBounds, knownSize, knownVertical, resolution, returnBounds) {
   let textSize = knownSize;
   let vertical = knownVertical;
   if (!(textSize > 0) || vertical === undefined) {
@@ -956,7 +972,7 @@ function _resizeTextBoxToContent(width, currentBounds, knownSize, knownVertical,
       if (!(textSize > 0)) textSize = 12;
     }
   }
-  _setTextBoxSize(width, (vertical ? currentBounds.width : currentBounds.height) + textSize + 2, vertical, resolution);
+  return _setTextBoxSize(width, (vertical ? currentBounds.width : currentBounds.height) + textSize + 2, vertical, resolution, returnBounds);
 }
 
 function _positionLayerWithinSelection(selection, bounds) {
@@ -2435,7 +2451,7 @@ function _smartConvertToParagraph(opts) {
   return after;
 }
 
-function _setTextBoxSize(width, height, knownVertical, resolution) {
+function _setTextBoxSize(width, height, knownVertical, resolution, returnBounds) {
   // The layer keeps the way it runs (see host.js)
   const vertical = knownVertical !== undefined ? !!knownVertical : _activeTextIsVertical();
   const res = resolution > 0 ? resolution : _getDocumentResolution();
@@ -2451,7 +2467,17 @@ function _setTextBoxSize(width, height, knownVertical, resolution) {
       },
     },
   ];
+  if (returnBounds) {
+    const replies = playMany([
+      { _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject({ layerText: { textShape: box } }) },
+      { _obj: "get", _target: [{ _property: "bounds" }, TARGET_LAYER] },
+    ]);
+    return replies && replies[1] && replies[1].bounds
+      ? _getBoundsFromDescriptor(replies[1].bounds)
+      : _getCurrentTextLayerBounds();
+  }
   _setLayerText({ layerText: { textShape: box } }, true);
+  return null;
 }
 
 function _checkSelection(options) {
@@ -2484,8 +2510,8 @@ function _getTargetLayerIds() {
   return doc.targetLayersIDs.map((reference) => reference._id);
 }
 
-function _forEachSelectedLayer(action) {
-  const selectedLayers = _getTargetLayerIds() || [];
+function _forEachSelectedLayer(action, preloadedIds) {
+  const selectedLayers = preloadedIds !== undefined ? (preloadedIds || []) : (_getTargetLayerIds() || []);
   if (selectedLayers.length > 1) {
     for (let j = 0; j < selectedLayers.length; j++) {
       _selectLayerById(selectedLayers[j]);
@@ -2505,20 +2531,15 @@ function _forEachSelectedLayer(action) {
 function _setActiveLayerText(payload) {
   if (!payload) return "";
   if (!hasDocument()) return "doc";
-  if (!_layerIsTextLayer()) return "layer";
   const dataText = payload.text;
-  const baseStyle = payload.style
-    ? _resolveStyleSizeForDocument(_clone(payload.style))
-    : payload.style;
-  let dataStyle = baseStyle;
   const dataRuns = payload.richTextRuns;
-  let targetTextLength = 0;
 
   // "Paste text to the current layer" is deliberately content-only: only the
   // contents change, never a font, size, paragraph, box or position. Only a
   // right-to-left panel also sets the direction, so Arabic text never stays in
   // a left-to-right layer.
   if (payload.contentOnly && (!dataRuns || !dataRuns.length)) {
+    if (!_layerIsTextLayer()) return "layer";
     _forEachSelectedLayer(() => {
       _setTextContentsOnly(_normalizeTextKey(dataText));
       if (payload.direction === "rtl") _applyTextDirection("rtl");
@@ -2526,16 +2547,51 @@ function _setActiveLayerText(payload) {
     return "";
   }
 
-  const docMetrics = _getDocumentMetrics();
-  const resolution = docMetrics.resolution;
+  // Batch layer kind, document metrics, target layers, and active layer bounds/textKey
+  // into one batchPlay round-trip (eliminates 4 separate calls on the common single-layer apply).
+  const initReplies = getMany([
+    [{ _property: "layerKind" }, TARGET_LAYER],
+    [{ _property: "resolution" }, TARGET_DOCUMENT],
+    [{ _property: "width" }, TARGET_DOCUMENT],
+    [{ _property: "height" }, TARGET_DOCUMENT],
+    [{ _property: "targetLayersIDs" }, TARGET_DOCUMENT],
+    [{ _property: "bounds" }, TARGET_LAYER],
+    [{ _property: "textKey" }, TARGET_LAYER],
+  ]);
+  const initKind = initReplies[0] && initReplies[0]._obj !== "error" ? initReplies[0].layerKind : undefined;
+  const initTextKey = initReplies[6] && initReplies[6]._obj !== "error" ? initReplies[6].textKey : null;
+  if (initKind !== undefined ? initKind !== 3 : !initTextKey) return "layer";
+  const resolution = (initReplies[1] && initReplies[1]._obj !== "error" && unitValue(initReplies[1].resolution)) || 72;
+  const docWidth = _documentDimensionPixels(initReplies[2] && initReplies[2].width, resolution);
+  const docHeight = _documentDimensionPixels(initReplies[3] && initReplies[3].height, resolution);
+  const docMetrics = (docWidth > 0 && docHeight > 0)
+    ? { resolution, width: docWidth, height: docHeight }
+    : _getDocumentMetrics();
+  const targetIds = _parseTargetLayerIdsFromReply(initReplies[4]);
+  const singleLayerPreload = !targetIds || targetIds.length <= 1;
 
+  const baseStyle = payload.style
+    ? _resolveStyleSizeForDocument(_clone(payload.style), docMetrics.width)
+    : payload.style;
+  let dataStyle = baseStyle;
+  let targetTextLength = 0;
+
+  let usedPreload = false;
   _forEachSelectedLayer(() => {
-    const initial = getMany([
-      [{ _property: "bounds" }, TARGET_LAYER],
-      [{ _property: "textKey" }, TARGET_LAYER],
-    ]);
-    let oldBounds = (initial[0] && initial[0].bounds) ? _getBoundsFromDescriptor(initial[0].bounds) : _getCurrentTextLayerBounds();
-    const initialTextKey = initial[1] && initial[1].textKey;
+    let oldBounds;
+    let initialTextKey;
+    if (singleLayerPreload && !usedPreload && (initReplies[5] && initReplies[5].bounds) && initTextKey) {
+      usedPreload = true;
+      oldBounds = _getBoundsFromDescriptor(initReplies[5].bounds);
+      initialTextKey = initTextKey;
+    } else {
+      const initial = getMany([
+        [{ _property: "bounds" }, TARGET_LAYER],
+        [{ _property: "textKey" }, TARGET_LAYER],
+      ]);
+      oldBounds = (initial[0] && initial[0].bounds) ? _getBoundsFromDescriptor(initial[0].bounds) : _getCurrentTextLayerBounds();
+      initialTextKey = initial[1] && initial[1].textKey;
+    }
     const isPoint = _textKeyIsPointText(initialTextKey);
     const targetPoint = _resolveStylePointText(dataStyle, isPoint);
     if (isPoint) _changeToBoxText();
@@ -2677,6 +2733,7 @@ function _setActiveLayerText(payload) {
       _setLayerStroke(dataStyle.stroke);
     }
     // A text Photoshop kept as a box gets its frame fitted like any box text
+    let fittedNewBounds = null;
     if (!targetPoint || !_changeToPointText()) {
       let textSize = 12;
       const styleSize = dataStyle && dataStyle.textProps.layerText.textStyleRange[0].textStyle.size;
@@ -2695,7 +2752,13 @@ function _setActiveLayerText(payload) {
             const widthPadding = Math.max(2, textSize * 0.4);
             boxShape.bounds.right = measureBoxBounds.left + _convertPixelToPointExact(textExtent.width, resolution) + widthPadding;
             boxShape.bounds.bottom = measureBoxBounds.top + _convertPixelToPointExact(textExtent.height, resolution) + textSize + 2;
-            _setLayerText({ layerText: { textShape: [boxShape] } }, true);
+            const fitReplies = playMany([
+              { _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject({ layerText: { textShape: [boxShape] } }) },
+              { _obj: "get", _target: [{ _property: "bounds" }, TARGET_LAYER] },
+            ]);
+            if (fitReplies && fitReplies[1] && fitReplies[1].bounds) {
+              fittedNewBounds = _getBoundsFromDescriptor(fitReplies[1].bounds);
+            }
             boxFitted = true;
           }
         } catch (fitError) {}
@@ -2709,15 +2772,21 @@ function _setActiveLayerText(payload) {
         }
         const fallbackBounds = _getCurrentTextLayerBounds();
         boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2, resolution);
-        _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
+        const fitReplies = playMany([
+          { _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject({ layerText: { textShape: newTextParams.layerText.textShape } }) },
+          { _obj: "get", _target: [{ _property: "bounds" }, TARGET_LAYER] },
+        ]);
+        if (fitReplies && fitReplies[1] && fitReplies[1].bounds) {
+          fittedNewBounds = _getBoundsFromDescriptor(fitReplies[1].bounds);
+        }
       }
     }
-    const newBounds = _getCurrentTextLayerBounds();
+    const newBounds = fittedNewBounds || _getCurrentTextLayerBounds();
     if (!oldBounds.bottom) oldBounds = newBounds;
     const offsetX = oldBounds.xMid - newBounds.xMid;
     const offsetY = oldBounds.yMid - newBounds.yMid;
     if (offsetX || offsetY) _moveLayer(offsetX, offsetY);
-  });
+  }, targetIds !== null ? targetIds : undefined);
 
   return "";
 }
@@ -2747,17 +2816,28 @@ function _setTextContentsOnly(text) {
 function _setTextShapeRText(payload) {
   if (!payload) return "";
   if (!hasDocument()) return "doc";
-  if (!_layerIsTextLayer()) return "layer";
+  const initReplies = getMany([
+    [{ _property: "layerKind" }, TARGET_LAYER],
+    [{ _property: "resolution" }, TARGET_DOCUMENT],
+    [{ _property: "width" }, TARGET_DOCUMENT],
+    [{ _property: "bounds" }, TARGET_LAYER],
+    [{ _property: "textKey" }, TARGET_LAYER],
+  ]);
+  const initKind = initReplies[0] && initReplies[0]._obj !== "error" ? initReplies[0].layerKind : undefined;
+  const initTextKey = initReplies[4] && initReplies[4]._obj !== "error" ? initReplies[4].textKey : null;
+  if (initKind !== undefined ? initKind !== 3 : !initTextKey) return "layer";
   let convertedToPoint = false;
   try {
-    const resolvedStyle = _resolveStyleSizeForDocument(_clone(payload.style));
+    const resolution = (initReplies[1] && initReplies[1]._obj !== "error" && unitValue(initReplies[1].resolution)) || 72;
+    const docWidth = _documentDimensionPixels(initReplies[2] && initReplies[2].width, resolution);
+    const resolvedStyle = _resolveStyleSizeForDocument(_clone(payload.style), docWidth);
     const snapshot = resolvedStyle.textProps;
     const dataText = payload.text;
-    let oldBounds = _getCurrentTextLayerBounds();
-    const isPoint = _textLayerIsPointText();
+    let oldBounds = (initReplies[3] && initReplies[3].bounds) ? _getBoundsFromDescriptor(initReplies[3].bounds) : _getCurrentTextLayerBounds();
+    const isPoint = _textKeyIsPointText(initTextKey);
     // Size, leading and auto-leading are read on the layer right before the
     // write: applying a shape must never change the text size
-    const liveParams = _getLayerText();
+    const liveParams = initTextKey ? jamText.fromLayerTextObject(initTextKey) : _getLayerText();
 
     const newTextParams = { layerText: { textKey: _normalizeTextKey(dataText) } };
     const baseRange = _clone(snapshot.layerText.textStyleRange[0]);
@@ -2780,7 +2860,7 @@ function _setTextShapeRText(payload) {
     // size unit and reset the anti-aliasing mode
     newTextParams.layerText.antiAlias = snapshot.layerText.antiAlias || "antiAliasSmooth";
     newTextParams.typeUnit = snapshot.typeUnit;
-    _keepLiveTextSize(newTextParams, liveParams, _bubbleDocumentResolution());
+    _keepLiveTextSize(newTextParams, liveParams, resolution);
 
     let userDirection = payload.direction;
     if (userDirection === "") userDirection = null;
@@ -2797,11 +2877,11 @@ function _setTextShapeRText(payload) {
     }
 
     try {
-      _setLayerText(newTextParams);
+      _setLayerText(newTextParams, true);
     } catch (setError) {
       if (!directionBaked) throw setError;
       _stripDirection(newTextParams.layerText.paragraphStyleRange);
-      _setLayerText(newTextParams);
+      _setLayerText(newTextParams, true);
       _applyTextDirection(userDirection);
     }
     _restoreMiddleEastOffsets(baseRange.textStyle);
@@ -2845,8 +2925,7 @@ function _createTextLayerInSelection(state) {
   let bounds;
   if (!state.point || !_changeToPointText()) {
     bounds = _getCurrentTextLayerBounds();
-    _resizeTextBoxToContent(dimensions.width, bounds, created.size, created.vertical, created.resolution);
-    bounds = _getCurrentTextLayerBounds();
+    bounds = _resizeTextBoxToContent(dimensions.width, bounds, created.size, created.vertical, created.resolution, true);
   } else {
     bounds = _getCurrentTextLayerBounds();
   }
@@ -2902,14 +2981,12 @@ function _alignCurrentTextLayerToSelection(state) {
     const vertical = _textKeyIsVertical(textKey);
     const resolution = _getDocumentResolution();
     const dimensions = _calculateSelectionDimensions(selection, state.padding, vertical);
-    _setTextBoxSize(dimensions.width, dimensions.height, vertical, resolution);
-    const textBounds = _getCurrentTextLayerBounds();
+    const textBounds = _setTextBoxSize(dimensions.width, dimensions.height, vertical, resolution, true);
     const textParams = textKey ? jamText.fromLayerTextObject(textKey) : null;
     const textSize = textParams && textParams.layerText && textParams.layerText.textStyleRange &&
       textParams.layerText.textStyleRange[0] && textParams.layerText.textStyleRange[0].textStyle &&
       textParams.layerText.textStyleRange[0].textStyle.size;
-    _resizeTextBoxToContent(dimensions.width, textBounds, textSize, vertical, resolution);
-    bounds = _getCurrentTextLayerBounds();
+    bounds = _resizeTextBoxToContent(dimensions.width, textBounds, textSize, vertical, resolution, true);
   }
 
   try {
@@ -4460,16 +4537,25 @@ function _createTextLayersInStoredSelections(state) {
 
       const data = { text, style, direction: state.data.direction, richTextRuns: textRuns, textSizeOverride };
       dimensions = _punctuationOnlyBoxDimensions(dimensions, data);
-      _createAndSetLayerText(data, dimensions.width, dimensions.height);
+      const created = _createAndSetLayerText(data, dimensions.width, dimensions.height);
 
-      let bounds = _getCurrentTextLayerBounds();
+      let bounds;
       const pointModes = state.data.pointModes || [];
       const pointText = pointModes[i] === undefined ? state.point : !!pointModes[i];
       // A text Photoshop kept as a box gets its frame fitted like any box text
       if (!pointText || !_changeToPointText()) {
-        _resizeTextBoxToContent(dimensions.width, bounds);
+        bounds = _getCurrentTextLayerBounds();
+        bounds = _resizeTextBoxToContent(
+          dimensions.width,
+          bounds,
+          created ? created.size : undefined,
+          created ? created.vertical : undefined,
+          created ? created.resolution : undefined,
+          true
+        );
+      } else {
+        bounds = _getCurrentTextLayerBounds();
       }
-      bounds = _getCurrentTextLayerBounds();
       _positionLayerWithinSelection(selection, bounds);
       if (autoCenter) createdIds.push(_safeActiveLayerId());
     } catch (e) {

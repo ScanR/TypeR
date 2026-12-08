@@ -1076,10 +1076,25 @@ function _calculateSelectionDimensions(selection, padding, vertical) {
   };
 }
 
-function _resizeTextBoxToContent(width, currentBounds) {
-  var textParams = jamText.getLayerText();
-  var textSize = textParams.layerText.textStyleRange[0].textStyle.size;
-  _setTextBoxSize(width, (_activeTextIsVertical() ? currentBounds.width : currentBounds.height) + textSize + 2);
+function _resizeTextBoxToContent(width, currentBounds, knownSize, knownVertical, resolution) {
+  var textSize = knownSize;
+  var vertical = knownVertical;
+  if (!(textSize > 0) || vertical === undefined) {
+    var textParams = jamText.getLayerText();
+    if (!(textSize > 0)) {
+      textSize = textParams && textParams.layerText && textParams.layerText.textStyleRange &&
+        textParams.layerText.textStyleRange[0] && textParams.layerText.textStyleRange[0].textStyle &&
+        textParams.layerText.textStyleRange[0].textStyle.size;
+      if (!(textSize > 0)) textSize = 12;
+    }
+    if (vertical === undefined) {
+      var shape = textParams && textParams.layerText && textParams.layerText.textShape && textParams.layerText.textShape[0];
+      var orientation = shape && shape.orientation ? shape.orientation : null;
+      if (!orientation && textParams && textParams.layerText) orientation = textParams.layerText.orientation;
+      vertical = orientation === "vertical";
+    }
+  }
+  _setTextBoxSize(width, (vertical ? currentBounds.width : currentBounds.height) + textSize + 2, vertical, resolution);
 }
 
 function _positionLayerWithinSelection(selection, bounds) {
@@ -2563,7 +2578,8 @@ function _raiseNewTextLayer(skipCleanCheck) {
   } catch (moveError) {}
 }
 
-function _createAndSetLayerText(data, width, height) {
+function _createAndSetLayerText(data, width, height, resolution) {
+  var res = resolution > 0 ? resolution : activeDocument.resolution;
   var style = _scaleStyleForPunctuationOnlyText(_resolveStyleSizeForDocument(_ensureStyle(data.style)), data.text);
   if (data.textSizeOverride > 0) {
     _overrideStyleTextSize(style, data.textSizeOverride);
@@ -2591,8 +2607,8 @@ function _createAndSetLayerText(data, width, height) {
       bounds: {
         top: 0,
         left: 0,
-        right: _convertPixelToPoint(vertical ? height : width),
-        bottom: _convertPixelToPoint(vertical ? width : height),
+        right: _convertPixelToPoint(vertical ? height : width, res),
+        bottom: _convertPixelToPoint(vertical ? width : height, res),
       },
     },
   ];
@@ -2628,6 +2644,11 @@ function _createAndSetLayerText(data, width, height) {
   if (data.direction && !directionBaked) {
     _applyTextDirection(data.direction);
   }
+  return {
+    size: style.textProps.layerText.textStyleRange[0].textStyle.size,
+    vertical: vertical,
+    resolution: res,
+  };
 }
 
 function _setTextBoxSize(width, height, knownVertical, resolution) {
@@ -2757,10 +2778,14 @@ function _setActiveLayerText() {
 
   _forEachSelectedLayer(function () {
     var oldBounds = _getCurrentTextLayerBounds();
-    var isPoint = _textLayerIsPointText();
-    var targetPoint = _resolveStylePointText(dataStyle, isPoint);
-    if (isPoint) _changeToBoxText();
     var oldTextParams = jamText.getLayerText();
+    var initialShape = oldTextParams && oldTextParams.layerText && oldTextParams.layerText.textShape && oldTextParams.layerText.textShape[0];
+    var isPoint = initialShape ? initialShape.textType === "point" : _textLayerIsPointText();
+    var targetPoint = _resolveStylePointText(dataStyle, isPoint);
+    if (isPoint) {
+      _changeToBoxText();
+      oldTextParams = jamText.getLayerText();
+    }
     // A style-only apply has no text of its own: each layer keeps its text.
     // Each layer works on its own copy: the text ranges, the size and the
     // anti-aliasing written below must not reach the next selected layer
@@ -2898,13 +2923,13 @@ function _setActiveLayerText() {
     }
 
     try {
-      jamText.setLayerText(newTextParams);
+      jamText.setLayerText(newTextParams, true);
     } catch (setError) {
       if (!directionBaked) throw setError;
       // Some Photoshop versions reject directionType/textComposerEngine in a
       // plain set: strip them, retry, then use the legacy post-set pass
       _stripDirection(newTextParams.layerText.paragraphStyleRange);
-      jamText.setLayerText(newTextParams);
+      jamText.setLayerText(newTextParams, true);
       _applyTextDirection(userDirection);
     }
     _applyMiddleEast(newTextParams.layerText.textStyleRange[0].textStyle);
@@ -2933,7 +2958,7 @@ function _setActiveLayerText() {
             var widthPadding = Math.max(2, textSize * 0.4);
             boxShape.bounds.right = measureBoxBounds.left + _convertPixelToPointExact(textExtent.width) + widthPadding;
             boxShape.bounds.bottom = measureBoxBounds.top + _convertPixelToPointExact(textExtent.height) + textSize + 2;
-            jamText.setLayerText({ layerText: { textShape: [boxShape] } });
+            jamText.setLayerText({ layerText: { textShape: [boxShape] } }, true);
             boxFitted = true;
           }
         } catch (fitError) {}
@@ -2945,11 +2970,11 @@ function _setActiveLayerText() {
         if (measureBoxBounds) {
           boxShape.bounds.right = measureBoxBounds.right;
           boxShape.bounds.bottom = measureBoxBounds.bottom;
-          jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } });
+          jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
         }
         var fallbackBounds = _getCurrentTextLayerBounds();
         boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2);
-        jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } });
+        jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
       }
     }
     var newBounds = _getCurrentTextLayerBounds();
@@ -2988,13 +3013,14 @@ function _setTextShapeRText() {
     var snapshot = resolvedStyle.textProps;
     var dataText = payload.text;
     var oldBounds = _getCurrentTextLayerBounds();
-    var isPoint = _textLayerIsPointText();
     // Size, leading and auto-leading are read on the layer right before the
     // write: applying a shape must never change the text size
     var liveParams = null;
     try {
       liveParams = jamText.getLayerText();
     } catch (liveReadError) {}
+    var liveShape = liveParams && liveParams.layerText && liveParams.layerText.textShape && liveParams.layerText.textShape[0];
+    var isPoint = liveShape ? liveShape.textType === "point" : _textLayerIsPointText();
 
     var newTextParams = { layerText: { textKey: _normalizeTextKey(dataText) } };
     var baseRange = _clone(snapshot.layerText.textStyleRange[0]);
@@ -3039,11 +3065,11 @@ function _setTextShapeRText() {
     }
 
     try {
-      jamText.setLayerText(newTextParams);
+      jamText.setLayerText(newTextParams, true);
     } catch (setError) {
       if (!directionBaked) throw setError;
       _stripDirection(newTextParams.layerText.paragraphStyleRange);
-      jamText.setLayerText(newTextParams);
+      jamText.setLayerText(newTextParams, true);
       _applyTextDirection(userDirection);
     }
     _restoreMiddleEastOffsets(baseRange.textStyle);
@@ -3109,12 +3135,18 @@ function _createTextLayerInSelection() {
     return;
   }
   var dimensions = _punctuationOnlyBoxDimensions(_calculateSelectionDimensions(selection, state.padding, _styleIsVertical(state.data.style)), state.data);
-  _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
+  var created = _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
   var bounds;
   // A text Photoshop kept as a box gets its frame fitted like any box text
   if (!state.point || !_changeToPointText()) {
     bounds = _getCurrentTextLayerBounds();
-    _resizeTextBoxToContent(dimensions.width, bounds);
+    _resizeTextBoxToContent(
+      dimensions.width,
+      bounds,
+      created ? created.size : undefined,
+      created ? created.vertical : undefined,
+      created ? created.resolution : undefined
+    );
     bounds = _getCurrentTextLayerBounds();
   } else {
     bounds = _getCurrentTextLayerBounds();
@@ -3489,13 +3521,13 @@ function getHotkeyPressed() {
   return string;
 }
 
-function _getActiveLayerTextObj(knownLayerId) {
+function _getActiveLayerTextObj(knownLayerId, knownIsText) {
   if (!documents.length) {
     return null;
   }
   // ActionManager only: touching activeDocument.activeLayer through the DOM
   // collapses a multi-layer selection down to a single layer
-  if (!_layerIsTextLayer()) {
+  if (!knownIsText && !_layerIsTextLayer()) {
     return null;
   }
   var layerId = knownLayerId !== undefined ? knownLayerId : null;
@@ -4626,7 +4658,7 @@ function getActiveLayerBubbleShape(data) {
   return jamJSON.stringify(out);
 }
 
-function _getSelectedTextLayersObj() {
+function _getSelectedTextLayersObj(knownActive) {
   if (!documents.length) {
     return { error: "doc", layers: [] };
   }
@@ -4639,13 +4671,25 @@ function _getSelectedTextLayersObj() {
   reference.putProperty(charID.Property, targetLayers);
   reference.putEnumerated(charID.Document, charID.Ordinal, charID.Target);
   var doc = executeActionGet(reference);
-  if (doc.hasKey(targetLayers)) {
+  var singleSelected = !doc.hasKey(targetLayers);
+  if (!singleSelected) {
     var list = doc.getList(targetLayers);
-    var offset = _documentHasBackgroundLayer() ? 0 : 1;
-    for (var i = 0; i < list.count; i++) {
-      indexes.push(list.getReference(i).getIndex() + offset);
+    if (list.count <= 1) {
+      singleSelected = true;
+    } else {
+      var offset = _documentHasBackgroundLayer() ? 0 : 1;
+      for (var i = 0; i < list.count; i++) {
+        indexes.push(list.getReference(i).getIndex() + offset);
+      }
     }
-  } else {
+  }
+  if (singleSelected) {
+    if (knownActive && knownActive.isText !== undefined) {
+      if (!knownActive.isText) return { layers: [] };
+      if (knownActive.layerId !== null && knownActive.layerId !== undefined) {
+        return { layers: [{ id: knownActive.layerId }] };
+      }
+    }
     indexes.push(-1);
   }
   for (var j = 0; j < indexes.length; j++) {
@@ -4693,18 +4737,21 @@ function getSelectedTextLayers() {
   return jamJSON.stringify({ layers: result.layers });
 }
 
-function _getActiveLayerTextIfChangedObj(data) {
+function _getActiveLayerTextIfChangedObj(data, outMeta) {
   if (!documents.length) {
     return { error: "layer", signature: "" };
   }
   if (!_layerIsTextLayer()) {
+    if (outMeta) outMeta.isText = false;
     return { error: "layer", signature: "" };
   }
+  if (outMeta) outMeta.isText = true;
   var layerId = null;
   var historyIndex = null;
   try {
     layerId = _getActiveLayerId();
   } catch (layerError) {}
+  if (outMeta) outMeta.layerId = layerId;
   try {
     historyIndex = _getActiveHistoryIndex();
   } catch (historyError) {}
@@ -4714,7 +4761,7 @@ function _getActiveLayerTextIfChangedObj(data) {
   }
   var snapshot = null;
   try {
-    snapshot = _getActiveLayerTextObj(layerId);
+    snapshot = _getActiveLayerTextObj(layerId, true);
   } catch (snapshotError) {}
   if (!snapshot) return { error: "layer", signature: signature };
   snapshot.signature = signature;
@@ -4754,7 +4801,7 @@ function getActiveTextLayerGeometry() {
   });
 }
 
-function _getTypeRSelectionSnapshotObj() {
+function _getTypeRSelectionSnapshotObj(knownActive) {
   var selection = null;
   var selectedLayers = { layers: [] };
   if (documents.length) {
@@ -4762,7 +4809,7 @@ function _getTypeRSelectionSnapshotObj() {
       selection = _getCurrentSelectionBounds() || null;
     } catch (selectionError) {}
     try {
-      selectedLayers = _getSelectedTextLayersObj() || selectedLayers;
+      selectedLayers = _getSelectedTextLayersObj(knownActive) || selectedLayers;
     } catch (layersError) {}
   }
   return {
@@ -4780,12 +4827,13 @@ function getTypeRSelectionSnapshot() {
 
 function getTypeRPanelSnapshot(data) {
   var activeLayer = null;
+  var activeMeta = {};
   var selectionSnapshot = { selection: null, layers: [] };
   try {
-    activeLayer = _getActiveLayerTextIfChangedObj(data || {});
+    activeLayer = _getActiveLayerTextIfChangedObj(data || {}, activeMeta);
   } catch (activeLayerError) {}
   try {
-    selectionSnapshot = _getTypeRSelectionSnapshotObj();
+    selectionSnapshot = _getTypeRSelectionSnapshotObj(activeMeta);
   } catch (selectionSnapshotError) {}
   return jamJSON.stringify({
     activeLayer: activeLayer,
@@ -5178,16 +5226,25 @@ function _createTextLayersInStoredSelections() {
       // Create the text layer.
       var data = { text: text, style: style, direction: state.data.direction, richTextRuns: textRuns, textSizeOverride: textSizeOverride };
       dimensions = _punctuationOnlyBoxDimensions(dimensions, data);
-      _createAndSetLayerText(data, dimensions.width, dimensions.height);
+      var created = _createAndSetLayerText(data, dimensions.width, dimensions.height);
 
-      var bounds = _getCurrentTextLayerBounds();
+      var bounds;
       var pointModes = state.data.pointModes || [];
       var pointText = pointModes[i] === undefined ? state.point : !!pointModes[i];
       // A text Photoshop kept as a box gets its frame fitted like any box text
       if (!pointText || !_changeToPointText()) {
-        _resizeTextBoxToContent(dimensions.width, bounds);
+        bounds = _getCurrentTextLayerBounds();
+        _resizeTextBoxToContent(
+          dimensions.width,
+          bounds,
+          created ? created.size : undefined,
+          created ? created.vertical : undefined,
+          created ? created.resolution : undefined
+        );
+        bounds = _getCurrentTextLayerBounds();
+      } else {
+        bounds = _getCurrentTextLayerBounds();
       }
-      bounds = _getCurrentTextLayerBounds();
 
       // Position the layer inside the stored selection.
       _positionLayerWithinSelection(selection, bounds);
