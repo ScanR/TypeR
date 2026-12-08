@@ -779,23 +779,76 @@ function failureCode(error) {
   return "error";
 }
 
+let lastHistorySnapshot = null;
+
+// Incremental history reader: avoids scanning every history state proxy across
+// the UXP bridge (50-1000 elements) on each paste, wand click, or undo/redo.
+function readHistoryDelta(rawStates, count, current, prev) {
+  if (!prev || !Array.isArray(prev.states) || count <= 0) return null;
+  const prevStates = prev.states;
+  if (prev.current === current && prev.count === count) return prevStates;
+  if (count === prevStates.length) {
+    const lastItem = rawStates[count - 1];
+    const lastId = lastItem && lastItem.id;
+    if (lastId !== undefined && lastId === prevStates[count - 1] && prevStates.indexOf(current) >= 0) {
+      return prevStates;
+    }
+  }
+  const maxProbe = Math.min(count, 6);
+  const tail = [];
+  for (let offset = 0; offset < maxProbe; offset++) {
+    const idx = count - 1 - offset;
+    const item = rawStates[idx];
+    const id = item && item.id;
+    if (id === undefined || id === null) return null;
+    if (typeof id === "number") {
+      if (idx < prevStates.length && prevStates[idx] === id) {
+        tail.reverse();
+        const merged = prevStates.slice(0, idx + 1).concat(tail);
+        if (merged.length === count && merged.indexOf(current) >= 0) return merged;
+        return null;
+      }
+      const prevIdx = prevStates.lastIndexOf(id);
+      if (prevIdx >= 0) {
+        const shift = prevIdx - idx;
+        if (shift > 0 && count === prevStates.length && shift < prevStates.length) {
+          const firstItem = rawStates[0];
+          const firstId = firstItem && firstItem.id;
+          if (firstId === prevStates[shift]) {
+            tail.reverse();
+            const merged = prevStates.slice(shift, prevIdx + 1).concat(tail);
+            if (merged.length === count && merged.indexOf(current) >= 0) return merged;
+          }
+        }
+        return null;
+      }
+    }
+    tail.push(id);
+  }
+  return null;
+}
+
 function getHistorySnapshotObj(data) {
   if (!hasDocument()) return null;
   try {
     const doc = ps.app.activeDocument;
+    const docId = doc.id;
     const current = doc.activeHistoryState && doc.activeHistoryState.id;
     const rawStates = doc.historyStates || [];
     const count = rawStates.length;
     const known = data && data.known;
-    if (known && known.documentId === doc.id && known.current === current && known.count === count) {
-      return { documentId: doc.id, current, count, unchanged: true };
+    if (known && known.documentId === docId && known.current === current && known.count === count) {
+      return { documentId: docId, current, count, unchanged: true };
     }
-    return {
-      documentId: doc.id,
-      current,
-      count,
-      states: Array.from(rawStates).map((state) => state.id),
-    };
+    const prev = lastHistorySnapshot && lastHistorySnapshot.documentId === docId ? lastHistorySnapshot : null;
+    let states = readHistoryDelta(rawStates, count, current, prev);
+    if (!states) {
+      states = [];
+      for (let i = 0; i < count; i++) states.push(rawStates[i].id);
+    }
+    const snapshot = { documentId: docId, current, count, states };
+    lastHistorySnapshot = snapshot;
+    return snapshot;
   } catch (error) {
     return null;
   }
@@ -842,7 +895,15 @@ async function restoreHistoryState(data) {
   const doc = ps.app.activeDocument;
   if (!data || String(doc.id) !== String(data.documentId)) return JSON.stringify({ error: "doc" });
   try {
-    const target = Array.from(doc.historyStates || []).find((state) => String(state.id) === String(data.state));
+    const rawStates = doc.historyStates || [];
+    let target = null;
+    const wanted = String(data.state);
+    for (let i = rawStates.length - 1; i >= 0; i--) {
+      if (String(rawStates[i].id) === wanted) {
+        target = rawStates[i];
+        break;
+      }
+    }
     if (!target) return JSON.stringify({ error: "history" });
     await modal("TypeR", () => {
       doc.activeHistoryState = target;

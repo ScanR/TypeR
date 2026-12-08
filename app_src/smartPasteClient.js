@@ -625,7 +625,7 @@ export const smartPasteInSelection = async (getState, dispatch, options = {}) =>
   busy = true;
   try {
     let syncedSnapshot = null;
-    if (!isUxp()) {
+    if (!isUxp() && (hasPasteHistory() || hasSplitCandidate())) {
       syncedSnapshot = await getHistorySnapshot();
       applyHistorySnapshot(syncedSnapshot, getState, dispatch);
     }

@@ -6217,37 +6217,103 @@ function smartPasteCommit(data) {
   return jamJSON.stringify({ layerIds: state.layerIds, history: { documentId: doc.id, before: before, after: after, count: countAfter } });
 }
 
+function _smartHistoryKeyAt(index, historyStateKey, idKey, nameKey, itemIndexKey) {
+  var reference = new ActionReference();
+  reference.putIndex(historyStateKey, index);
+  var desc = executeActionGet(reference);
+  if (desc.hasKey(idKey)) return desc.getInteger(idKey);
+  var name = desc.hasKey(nameKey) ? desc.getString(nameKey) : "";
+  return "i" + desc.getInteger(itemIndexKey) + ":" + name;
+}
+
+function _arrayContainsValue(arr, value) {
+  for (var i = arr.length - 1; i >= 0; i--) {
+    if (arr[i] === value) return true;
+  }
+  return false;
+}
+
+function _arrayLastIndexOf(arr, value) {
+  for (var i = arr.length - 1; i >= 0; i--) {
+    if (arr[i] === value) return i;
+  }
+  return -1;
+}
+
+function _readHistoryDelta(count, current, prev, historyStateKey, idKey, nameKey, itemIndexKey) {
+  if (!prev || !prev.states || count <= 0) return null;
+  var prevStates = prev.states;
+  if (prev.current === current && prev.count === count) return prevStates;
+  if (count === prevStates.length) {
+    var lastId = _smartHistoryKeyAt(count, historyStateKey, idKey, nameKey, itemIndexKey);
+    if (lastId === prevStates[count - 1] && _arrayContainsValue(prevStates, current)) {
+      return prevStates;
+    }
+  }
+  var maxProbe = count < 6 ? count : 6;
+  var tail = [];
+  for (var offset = 0; offset < maxProbe; offset++) {
+    var oneBased = count - offset;
+    var idx = oneBased - 1;
+    var key = _smartHistoryKeyAt(oneBased, historyStateKey, idKey, nameKey, itemIndexKey);
+    if (typeof key === "number") {
+      if (idx < prevStates.length && prevStates[idx] === key) {
+        tail.reverse();
+        var merged = prevStates.slice(0, idx + 1).concat(tail);
+        if (merged.length === count && _arrayContainsValue(merged, current)) return merged;
+        return null;
+      }
+      var prevIdx = _arrayLastIndexOf(prevStates, key);
+      if (prevIdx >= 0) {
+        var shift = prevIdx - idx;
+        if (shift > 0 && count === prevStates.length && shift < prevStates.length) {
+          var firstKey = _smartHistoryKeyAt(1, historyStateKey, idKey, nameKey, itemIndexKey);
+          if (firstKey === prevStates[shift]) {
+            tail.reverse();
+            var shifted = prevStates.slice(shift, prevIdx + 1).concat(tail);
+            if (shifted.length === count && _arrayContainsValue(shifted, current)) return shifted;
+          }
+        }
+        return null;
+      }
+    }
+    tail.push(key);
+  }
+  return null;
+}
+
 // data.known = { documentId, current, count }: the panel's last reading. The
 // same current state and count mean the same list (a new action after an
-// undo changes the current state), so the states are not read again: every
-// state costs a get, and the panel asks before each paste and on focus.
+// undo changes the current state), so the states are not read again. When the
+// history moved by a few states or on undo/redo, a delta read avoids scanning
+// all 50-500 history states on every paste.
 function getHistorySnapshot(data) {
   if (!app.documents.length) return jamJSON.stringify(null);
   try {
     var doc = app.activeDocument;
+    var docId = doc.id;
     var count = doc.historyStates.length;
     var current = _smartCurrentHistoryKey();
     var known = data && data.known;
-    if (known && String(known.documentId) === String(doc.id) && known.count === count && known.current === current) {
-      return jamJSON.stringify({ documentId: doc.id, current: current, count: count, unchanged: true });
+    if (known && String(known.documentId) === String(docId) && known.count === count && known.current === current) {
+      return jamJSON.stringify({ documentId: docId, current: current, count: count, unchanged: true });
     }
     var historyStateKey = stringIDToTypeID("historyState");
     var idKey = stringIDToTypeID("ID");
     var nameKey = charIDToTypeID("Nm  ");
     var itemIndexKey = stringIDToTypeID("itemIndex");
-    var states = [];
-    for (var i = 1; i <= count; i++) {
-      var reference = new ActionReference();
-      reference.putIndex(historyStateKey, i);
-      var desc = executeActionGet(reference);
-      if (desc.hasKey(idKey)) {
-        states.push(desc.getInteger(idKey));
-      } else {
-        var name = desc.hasKey(nameKey) ? desc.getString(nameKey) : "";
-        states.push("i" + desc.getInteger(itemIndexKey) + ":" + name);
+    var prev = _hostState.lastHistorySnapshot && String(_hostState.lastHistorySnapshot.documentId) === String(docId)
+      ? _hostState.lastHistorySnapshot
+      : null;
+    var states = _readHistoryDelta(count, current, prev, historyStateKey, idKey, nameKey, itemIndexKey);
+    if (!states) {
+      states = [];
+      for (var i = 1; i <= count; i++) {
+        states.push(_smartHistoryKeyAt(i, historyStateKey, idKey, nameKey, itemIndexKey));
       }
     }
-    return jamJSON.stringify({ documentId: doc.id, current: current, count: count, states: states });
+    _hostState.lastHistorySnapshot = { documentId: docId, current: current, count: count, states: states };
+    return jamJSON.stringify({ documentId: docId, current: current, count: count, states: states });
   } catch (snapshotError) {
     return jamJSON.stringify(null);
   }
@@ -6260,10 +6326,12 @@ function restoreHistoryState(data) {
   if (!data || String(doc.id) !== String(data.documentId)) return jamJSON.stringify({ error: "doc" });
   try {
     var count = doc.historyStates.length;
-    for (var i = 1; i <= count; i++) {
+    var historyStateKey = stringIDToTypeID("historyState");
+    var wanted = String(data.state);
+    for (var i = count; i >= 1; i--) {
       var reference = new ActionReference();
-      reference.putIndex(stringIDToTypeID("historyState"), i);
-      if (String(_smartHistoryKey(executeActionGet(reference))) === String(data.state)) {
+      reference.putIndex(historyStateKey, i);
+      if (String(_smartHistoryKey(executeActionGet(reference))) === wanted) {
         doc.activeHistoryState = doc.historyStates[i - 1];
         return jamJSON.stringify({ ok: true });
       }

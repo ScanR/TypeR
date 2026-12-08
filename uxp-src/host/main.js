@@ -651,6 +651,7 @@ function handlePanelMessage(message, generation, channel) {
   pendingRendererFailure = null;
   panelStartup.bridgeReady();
   if (message.type === "ready") {
+    lastPostedHistory = null;
     debugNote('bridge.ready', channel);
     return;
   }
@@ -908,6 +909,7 @@ function onPhotoshopEvent(name, descriptor) {
 // History moves (undo, redo, a History panel click) for the smart paste's
 // undo sync. CEP has no such event: its panel checks history lazily.
 const HISTORY_EVENT_ID = 1215591779;
+let lastPostedHistory = null;
 
 function onHistoryChanged() {
   if (!panelVisible) return;
@@ -915,12 +917,14 @@ function onHistoryChanged() {
   let snapshot = null;
   try {
     snapshot = typeof smartPaste.getHistorySnapshotObj === "function"
-      ? smartPaste.getHistorySnapshotObj()
+      ? smartPaste.getHistorySnapshotObj({ known: lastPostedHistory })
       : JSON.parse(smartPaste.methods.getHistorySnapshot());
   } catch (error) {
     snapshot = null;
   }
-  if (snapshot) post({ type: "psEvent", data: "ver1," + JSON.stringify({ eventID: HISTORY_EVENT_ID, eventData: snapshot }) });
+  if (!snapshot || snapshot.unchanged) return;
+  lastPostedHistory = { documentId: snapshot.documentId, current: snapshot.current, count: snapshot.count };
+  post({ type: "psEvent", data: "ver1," + JSON.stringify({ eventID: HISTORY_EVENT_ID, eventData: snapshot }) });
 }
 
 /* ======================== keyboard ======================== */
