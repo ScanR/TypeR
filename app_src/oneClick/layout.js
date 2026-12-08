@@ -269,16 +269,27 @@ const solverModel = (graph, plan, cache, probes, sizes, data) => {
   const loneLineFlag = /^[\s.,!?;:]+$/.test(graph.source) ? 0 : 4;
   const columns = graph.anchor === "start";
   if (columns && graph.wordStarts === undefined) graph.wordStarts = wordStarts(graph.source);
+  if (!graph._edgeMetaPrepared) {
+    graph._edgeMetaPrepared = true;
+    for (let v = 0; v < graph.variants.length; v++) {
+      const edges = graph.variants[v].edges;
+      for (let i = 0; i < edges.length; i++) {
+        const edge = edges[i];
+        edge._flags = (/^(\.{2,}|…+|-)$/.test(edge.text) ? 1 : 0) + (/(\.{2,}|…+|-)$/.test(edge.text) ? 2 : 0) + (/^[\s.,!?;:]+$/.test(edge.text) ? loneLineFlag : 0);
+        if (columns) edge._colTraits = columnTraits(edge.text, graph.wordStarts, edge.indices.length ? edge.indices[edge.indices.length - 1] + 1 : -1);
+      }
+    }
+  }
   const variants = graph.variants.map((variant) => ({
     nodes: variant.nodes,
     insertion: variant.insertion,
     edges: variant.edges.map((edge) => ({
       from: edge.from,
       to: edge.to,
-      flags: (/^(\.{2,}|…+|-)$/.test(edge.text) ? 1 : 0) + (/(\.{2,}|…+|-)$/.test(edge.text) ? 2 : 0) + (/^[\s.,!?;:]+$/.test(edge.text) ? loneLineFlag : 0),
+      flags: edge._flags,
       leading: edge.leading,
       metric: cache.get(edge.key),
-      ...(columns ? columnTraits(edge.text, graph.wordStarts, edge.indices.length ? edge.indices[edge.indices.length - 1] + 1 : -1) : null),
+      ...(columns ? edge._colTraits : null),
     })),
   }));
   return { variants, poly, selection, opts };
@@ -397,8 +408,9 @@ const narrowedSearch = (graph, model, estimated) => {
 // Could any lines fit at this size, by the estimates alone? No measurement:
 // a probe before the size ladder, so that a text too long for the smallest
 // size never pays the ladder (every size costs searches and round trips)
-const estimatedFit = (graph, plan, data, size, cache, probes, estimated) => {
-  for (let fine = 0; fine < 2; fine++) {
+const estimatedFit = (graph, plan, data, size, cache, probes, estimated, maxFine) => {
+  const limit = maxFine === undefined ? 2 : maxFine;
+  for (let fine = 0; fine < limit; fine++) {
     const model = solverModel(graph, plan, cache, probes, { min: size, max: size }, data);
     if (fine) model.opts.fineCentres = true;
     const solved = solveWith(graph, { id: 1, models: [model] }).plans[0];
@@ -421,7 +433,7 @@ export const roundedSize = (sizePx, graph) => {
 
 // One search pass between sizes.min and sizes.max (pixels); fine scans the
 // block centre in small steps instead of 5% ones
-const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, measure, fine, lean) => {
+const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, measure, fine, lean, useAtlas) => {
   const model = solverModel(graph, plan, cache, probes, sizes, data);
   if (fine) model.opts.fineCentres = true;
   const solved = solveWith(graph, { id: 1, models: [model] }).plans[0];
@@ -441,11 +453,30 @@ const searchPass = async (graph, plan, data, sizes, cache, probes, estimated, me
     for (let i = 0; i < variant.edges.length; i++) variant.edges[i].metric = exact.get(graph.variants[0].edges[i].key);
     plain = packChoice(engineOf(graph).search(variant, model.poly, model.selection, { ...model.opts, deadline: Date.now() + 2500 }), 0, model);
   }
+  const alternatives = (solved && solved.alternatives) || [];
+  const altLimit = Math.min(4, alternatives.length);
+  // Pre-batch unmeasured lines across plain + alternatives into one measure()
+  // round-trip instead of verifying each proposal sequentially.
+  const prebatch = [];
+  const collectEdges = (choice) => {
+    if (!choice) return;
+    const variant = graph.variants[choice.variant];
+    if (!variant) return;
+    for (let k = 0; k < choice.lines.length; k++) {
+      const edge = variant.edges[choice.lines[k].edge];
+      if (edge && !exact.has(edge.key)) prebatch.push(edge);
+    }
+  };
+  collectEdges(plain);
+  const preAltCount = useAtlas ? altLimit : Math.min(1, altLimit);
+  for (let i = 0; i < preAltCount; i++) collectEdges(alternatives[i]);
+  if (prebatch.length) {
+    exact = (await measure(prebatch, exact)).cache;
+  }
   const check = await verifyNativeChoice(graph, model, plain, exact, measure);
   exact = check.cache;
   let best = check.verified;
-  const alternatives = (solved && solved.alternatives) || [];
-  for (let i = 0; i < Math.min(4, alternatives.length); i++) {
+  for (let i = 0; i < altLimit; i++) {
     const proposal = alternatives[i];
     const other = await verifyNativeChoice(graph, model, proposal, exact, measure);
     exact = other.cache;
@@ -527,7 +558,7 @@ export const planText = async (plan, payload, context) => {
       for (let fine = 0; fine < 2 && !(pass && pass.best); fine++) {
         const { seeded, guessed } = seed();
         const mark = now();
-        pass = await searchPass(graph, plan, payload, sizes, seeded, probes, guessed, measure, fine === 1, lean);
+        pass = await searchPass(graph, plan, payload, sizes, seeded, probes, guessed, measure, fine === 1, lean, !!context.useAtlas);
         timing.solve += now() - mark;
         pass.exact.forEach((value, key) => known.set(key, value));
       }
@@ -536,9 +567,10 @@ export const planText = async (plan, payload, context) => {
     const exact = await fitAt(maxPx);
     if (exact) return { graph, pass: exact, tier: "exact" };
     if (!tiers.includes("range")) return null;
-    // The largest size that fits: step down 2% at a time, then halve the
-    // last step down to half a percent. Shrinking the least keeps the sizes
-    // of a page consistent, so a better silhouette never buys a smaller size.
+    // The largest size that fits down to minPx, rounded down to a step of the
+    // style's unit (0.5 pt/px or 0.1 mm). Binary-searching the discrete unit
+    // steps directly (guided by a pure-JS estimate probe in lean mode) finds
+    // the same rounded ceiling in O(log K) passes instead of a 2% linear scan.
     const minPx = maxPx * (policy.minScale || 0.75);
     // A minimum at the style size (the user wants no shrinking): no ladder
     if (!(minPx < maxPx - 0.001)) return null;
@@ -551,18 +583,76 @@ export const planText = async (plan, payload, context) => {
       timing.solve += now() - mark;
       if (!possible) return null;
     }
-    const step = maxPx * 0.02;
-    const tolerance = Math.max(0.1, maxPx * 0.005);
-    let failed = maxPx;
+    const stepPx = (sizeStep(graph) * graph.dpi) / 72;
+    const minStep = Math.ceil((minPx - 1e-6) / stepPx);
+    const maxStep = Math.floor((maxPx - 0.001) / stepPx);
     let fitted = null;
     let fittedSize = 0;
-    for (let size = maxPx - step; !fitted; size -= step) {
-      const at = Math.max(size, minPx);
-      fitted = await fitAt(at);
-      if (fitted) fittedSize = at;
-      else if (at <= minPx) return null;
-      else failed = at;
+    let failed = maxPx;
+    if (minStep <= maxStep) {
+      let lo = minStep;
+      let hi = maxStep;
+      // Fast coarse-only pure-JS probe (0 Photoshop calls) starts the native
+      // search right at the largest likely size, avoiding measuring smaller
+      // intermediate sizes during binary search.
+      let hintIdx = -1;
+      let nextHintIdx = -1;
+      if (lean && hi - lo >= 2) {
+        let eLo = lo;
+        let eHi = hi;
+        let eBest = -1;
+        while (eLo <= eHi) {
+          const eMid = (eLo + eHi) >> 1;
+          const { seeded, guessed } = seed();
+          const mark = now();
+          const ok = estimatedFit(graph, plan, payload, eMid * stepPx, seeded, probes, guessed, 1);
+          timing.solve += now() - mark;
+          if (ok) {
+            eBest = eMid;
+            eLo = eMid + 1;
+          } else {
+            eHi = eMid - 1;
+          }
+        }
+        if (eBest >= lo) {
+          hintIdx = eBest;
+          if (eBest + 1 <= hi) nextHintIdx = eBest + 1;
+        }
+      }
+      while (lo <= hi) {
+        let mid;
+        if (hintIdx >= lo && hintIdx <= hi) {
+          mid = hintIdx;
+          hintIdx = -1;
+        } else if (nextHintIdx >= lo && nextHintIdx <= hi) {
+          mid = nextHintIdx;
+          nextHintIdx = -1;
+        } else {
+          mid = (lo + hi) >> 1;
+        }
+        const at = mid * stepPx;
+        const pass = await fitAt(at);
+        if (pass) {
+          fitted = pass;
+          fittedSize = at;
+          lo = mid + 1;
+        } else {
+          failed = at;
+          hi = mid - 1;
+          nextHintIdx = -1;
+        }
+      }
+      if (fitted) return { graph, pass: fitted, tier: "range" };
     }
+    // Only reached when no discrete unit step in [minPx, maxPx) fit, e.g.
+    // minPx sits below the first step and fits there.
+    const firstAbove = minStep <= maxStep ? minStep * stepPx : maxPx;
+    if (!(minPx < firstAbove - 0.001)) return null;
+    fitted = await fitAt(minPx);
+    if (!fitted) return null;
+    fittedSize = minPx;
+    failed = firstAbove;
+    const tolerance = Math.max(0.1, maxPx * 0.005);
     while (failed - fittedSize > tolerance) {
       const middle = (failed + fittedSize) / 2;
       const pass = await fitAt(middle);
@@ -570,14 +660,6 @@ export const planText = async (plan, payload, context) => {
         fitted = pass;
         fittedSize = middle;
       } else failed = middle;
-    }
-    // A size the user would type: down to a step of the style's unit, so that
-    // the bubbles of a page read 23.5 / 22 / 18.5 rather than 23.4 / 21.9 /
-    // 18.7. Not below the minimum, and only if the text still fits there.
-    const rounded = roundedSize(fittedSize, graph);
-    if (rounded >= minPx - 0.001 && rounded < fittedSize - 0.001) {
-      const pass = await fitAt(rounded);
-      if (pass) return { graph, pass, tier: "range" };
     }
     return { graph, pass: fitted, tier: "range" };
   };
@@ -654,12 +736,20 @@ export const turnedPlan = (plan, page) => {
 // The ladders below try the same text several times: measure each request once
 const rememberedMeasure = (nativeMeasure) => {
   const known = new Map();
+  const keyOf = (request) => (request.kind === "line" && request.key ? "L:" + request.key : JSON.stringify(request.params));
   return async (requests) => {
-    const keys = requests.map((request) => JSON.stringify(request.params));
-    const missing = requests.filter((request, i) => !known.has(keys[i]));
+    const keys = requests.map(keyOf);
+    const missing = [];
+    const missingKeys = [];
+    for (let i = 0; i < requests.length; i++) {
+      if (!known.has(keys[i])) {
+        missing.push(requests[i]);
+        missingKeys.push(keys[i]);
+      }
+    }
     if (missing.length) {
       const replies = await nativeMeasure(missing);
-      missing.forEach((request, i) => known.set(JSON.stringify(request.params), replies[i]));
+      for (let i = 0; i < missing.length; i++) known.set(missingKeys[i], replies[i]);
     }
     return keys.map((key) => known.get(key));
   };

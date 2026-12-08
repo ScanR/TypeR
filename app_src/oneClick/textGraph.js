@@ -11,20 +11,31 @@ import { breaksAt, hasWideLetter, isSquareLetter, charactersOf } from "./cjk";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-// Interned measuring keys: long serialized styles become short ids
-let identityMap = new Map();
-let identitySerial = 0;
-const internKey = (value) => {
-  const text = String(value);
-  const existing = identityMap.get(text);
-  if (existing !== undefined) return existing;
-  if (identityMap.size >= 32768) {
-    identityMap.clear();
-  }
-  const key = "k" + ++identitySerial;
-  identityMap.set(text, key);
-  return key;
+// Bounded LRU interners for low-cardinality style/paragraph/layer metadata so
+// edge keys stay compact and deterministic without clearing or invalidating
+// measureSpec's shared metric cache after 200-300 bubbles.
+const createInterner = (prefix, limit) => {
+  const map = new Map();
+  let serial = 0;
+  return (value) => {
+    const text = String(value);
+    const existing = map.get(text);
+    if (existing !== undefined) {
+      map.delete(text);
+      map.set(text, existing);
+      return existing;
+    }
+    if (map.size >= limit) {
+      map.delete(map.keys().next().value);
+    }
+    const key = prefix + ++serial;
+    map.set(text, key);
+    return key;
+  };
 };
+const internStyleKey = createInterner("s", 2048);
+const internParagraphKey = createInterner("p", 512);
+const internLayerKey = createInterner("l", 512);
 
 export const stableKey = (value) => {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -271,7 +282,7 @@ const styleKey = (style) => {
     if (value.baseParentStyle) stripColor(value.baseParentStyle);
   };
   stripColor(c);
-  return internKey(stableKey(c));
+  return internStyleKey(stableKey(c));
 };
 
 // Layer-level fields that change glyph rendering
@@ -326,9 +337,10 @@ const lineSpec = (edge, styles, baseSize, dpi, paragraph, kern) => {
   let signature = "";
   for (let i = 0; i < ranges.length; i++) signature += ranges[i].from + ":" + ranges[i].to + ":" + rangeKeys[i] + "|";
   edge.spec = { ranges, kerning };
-  if (!styles._paragraphKey) styles._paragraphKey = JSON.stringify(paragraph);
-  edge.key = internKey(edge.text + "|" + baseSize + "|" + dpi + "|" + signature + "|" + JSON.stringify(kerning) + "|" +
-    styles._paragraphKey + "|" + styles._measurementLayerKey);
+  if (!styles._paragraphKey) styles._paragraphKey = internParagraphKey(JSON.stringify(paragraph));
+  const kernKey = kerning.length ? JSON.stringify(kerning) : "";
+  edge.key = edge.text + "\x01" + baseSize + "\x01" + dpi + "\x01" + signature + "\x01" + kernKey + "\x01" +
+    styles._paragraphKey + "\x01" + styles._measurementLayerKey;
   return edge;
 };
 
@@ -404,7 +416,7 @@ export const compileGraph = (input, options) => {
   const shapeLayer = data.style.textProps.layerText;
   if (vertical) shapeLayer.orientation = "vertical";
   else if (shapeLayer.orientation === "vertical") shapeLayer.orientation = "horizontal";
-  styles._measurementLayerKey = measurementLayerKey(shapeLayer) + (anchor === "start" ? "|start" : "");
+  styles._measurementLayerKey = internLayerKey(measurementLayerKey(shapeLayer) + (anchor === "start" ? "|start" : ""));
   // Protected words get a no-break copy of their style
   const locks = protectedCharacters(source, styles, data);
   const original = [];

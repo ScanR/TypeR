@@ -28,6 +28,7 @@ import { planBubbleText, planChamberText, NoPlacementError } from "./layout";
 import { breakPointsFor } from "./hyphenation";
 import { typeResolution } from "./textGraph";
 import { clearGeometryCaches } from "./geometry";
+import { solverInternals } from "./solver";
 import { resolveStylePointText } from "../textLayerPayload";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -197,6 +198,16 @@ export const prepareSmartPaste = async (request, adapter) => {
   const lines = (request.lines || []).filter((line) => line && typeof line.text === "string" && line.text.trim()).map(trimmedLine);
   if (!lines.length) throw new SmartPasteError("noText");
   clearGeometryCaches();
+  solverInternals.clearCaches();
+  try {
+    return await prepareSmartPasteInner(request, adapter, settings, lines);
+  } finally {
+    clearGeometryCaches();
+    solverInternals.clearCaches();
+  }
+};
+
+const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
   const input = await adapter.capture(request.trigger || { source: "manual" });
   if (!input) throw new SmartPasteError("noSelection");
   input.readingOrder = settings.readingOrder === "ltr" ? "ltr" : "rtl";
