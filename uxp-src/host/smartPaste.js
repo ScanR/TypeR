@@ -516,26 +516,55 @@ function polygonSelection(polygon) {
   };
 }
 
+// O(1) ActionManager lookup for an existing top-level pixel "TypeR Clean" layer.
+// Returns { id } when found, { missing: true } when Photoshop confirms none exists,
+// or null when a non-pixel/nested layer shares the name (caller falls back to DOM).
+function findCleanLayerByName() {
+  try {
+    const cleanRef = { _ref: "layer", _name: CLEAN_LAYER_NAME };
+    const replies = getMany([
+      [{ _property: "layerKind" }, cleanRef],
+      [{ _property: "layerID" }, cleanRef],
+      [{ _property: "parentLayerID" }, cleanRef],
+    ]);
+    const kindReply = replies[0];
+    if (kindReply && kindReply._obj === "error") return { missing: true };
+    if (kindReply && kindReply.layerKind === 1 && replies[1] && replies[1]._obj !== "error" && replies[1].layerID !== undefined) {
+      const parentReply = replies[2];
+      const nested = parentReply && parentReply._obj !== "error" && typeof parentReply.parentLayerID === "number" && parentReply.parentLayerID > 0;
+      if (!nested) return { id: Math.trunc(Number(unitValue(replies[1].layerID))) };
+    }
+  } catch (error) {}
+  return null;
+}
+
 function paintCleanup(doc, plan, cachedCleanId) {
   let cleanId = cachedCleanId || null;
   let alreadyActive = false;
   if (!cleanId) {
-    const layers = Array.from(doc.layers || []);
-    const existing = layers.find((layer) => layer.name === CLEAN_LAYER_NAME && layer.kind === "pixel");
-    if (existing) {
-      cleanId = existing.id;
+    const lookedUp = findCleanLayerByName();
+    if (lookedUp && lookedUp.id !== undefined) {
+      cleanId = lookedUp.id;
     } else {
-      let anchor = null;
-      for (const layer of layers) {
-        if (layer.kind !== "text" && layer.kind !== "group") {
-          anchor = layer;
-          break;
+      const layers = Array.from(doc.layers || []);
+      const existing = lookedUp && lookedUp.missing
+        ? null
+        : layers.find((layer) => layer.name === CLEAN_LAYER_NAME && layer.kind === "pixel");
+      if (existing) {
+        cleanId = existing.id;
+      } else {
+        let anchor = null;
+        for (const layer of layers) {
+          if (layer.kind !== "text" && layer.kind !== "group") {
+            anchor = layer;
+            break;
+          }
         }
+        if (anchor) play({ _obj: "select", _target: [{ _ref: "layer", _id: anchor.id }], makeVisible: false });
+        const created = play({ _obj: "make", _target: [{ _ref: "layer" }], using: { _obj: "layer", name: CLEAN_LAYER_NAME } });
+        cleanId = created && typeof created.layerID === "number" ? created.layerID : host._getActiveLayerId();
+        alreadyActive = true;
       }
-      if (anchor) play({ _obj: "select", _target: [{ _ref: "layer", _id: anchor.id }], makeVisible: false });
-      const created = play({ _obj: "make", _target: [{ _ref: "layer" }], using: { _obj: "layer", name: CLEAN_LAYER_NAME } });
-      cleanId = created && typeof created.layerID === "number" ? created.layerID : host._getActiveLayerId();
-      alreadyActive = true;
     }
   }
   const commands = [];
@@ -603,8 +632,15 @@ function placeText(session, pointText, resolution) {
   // Photoshop's ink can sit a pixel off the measured one: the centre of its
   // box goes on the bubble's centre, where Align puts it
   const offset = settleOffset(ink || layerInk(), text.target);
-  if (offset) translateLayer(offset.dx, offset.dy);
-  if (text.stroke) host._setLayerStroke(text.stroke);
+  const tail = [];
+  if (offset && !(Math.abs(offset.dx) < 0.01 && Math.abs(offset.dy) < 0.01)) {
+    tail.push({ _obj: "move", _target: [TARGET_LAYER], to: { _obj: "offset", horizontal: px(offset.dx), vertical: px(offset.dy) } });
+  }
+  const strokeCmd = text.stroke && typeof host._strokeDescriptor === "function" ? host._strokeDescriptor(text.stroke) : null;
+  if (strokeCmd) tail.push(strokeCmd);
+  if (tail.length === 1) play(tail[0]);
+  else if (tail.length > 1) playMany(tail);
+  else if (text.stroke && typeof host._strokeDescriptor !== "function") host._setLayerStroke(text.stroke);
   return made && typeof made.ID === "number" ? made.ID : host._getActiveLayerId();
 }
 

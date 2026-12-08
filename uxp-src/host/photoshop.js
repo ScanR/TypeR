@@ -2013,9 +2013,9 @@ function _strokeFromLayerEffects(fx) {
 }
 
 // Apply or update a stroke on the active layer; position is forced to outer
-function _setLayerStroke(stroke) {
-  if (!stroke || stroke.enabled === false || (stroke.size <= 0 && stroke.enabled !== true)) return;
-  play({
+function _strokeDescriptor(stroke) {
+  if (!stroke || stroke.enabled === false || (stroke.size <= 0 && stroke.enabled !== true)) return null;
+  return {
     _obj: "set",
     _target: [{ _ref: "property", _property: "layerEffects" }, TARGET_LAYER],
     to: {
@@ -2034,7 +2034,12 @@ function _setLayerStroke(stroke) {
         color: { _obj: "RGBColor", red: stroke.color.r, grain: stroke.color.g, blue: stroke.color.b },
       },
     },
-  });
+  };
+}
+
+function _setLayerStroke(stroke) {
+  const desc = _strokeDescriptor(stroke);
+  if (desc) play(desc);
 }
 
 function _setTextStyleOverride(featureName, key, value) {
@@ -2210,15 +2215,18 @@ function _stripDirection(paragraphRanges) {
 // refusal must not fail the paste; Photoshop refuses the move when the
 // layer is already in front.
 const CLEAN_LAYER_NAME = "TypeR Clean";
+const CLEAN_LAYER_REF = { _ref: "layer", _name: CLEAN_LAYER_NAME };
 
-// The clean layer is a top-level pixel layer (smartPaste.js ensureCleanLayer)
-function _cleanLayerAbove() {
+// Fallback when a non-pixel or nested layer shares the "TypeR Clean" name
+function _cleanLayerAboveByDom(knownTextIndex) {
   try {
     const doc = ps.app && ps.app.activeDocument;
     const layers = Array.from((doc && doc.layers) || []);
     const clean = layers.find((layer) => layer.name === CLEAN_LAYER_NAME && layer.kind === "pixel");
     if (!clean) return false;
-    const textIndex = integerValue(get([{ _property: "itemIndex" }, TARGET_LAYER]).itemIndex);
+    const textIndex = typeof knownTextIndex === "number"
+      ? knownTextIndex
+      : integerValue(get([{ _property: "itemIndex" }, TARGET_LAYER]).itemIndex);
     const cleanIndex = integerValue(get([{ _property: "itemIndex" }, { _ref: "layer", _id: clean.id }]).itemIndex);
     return cleanIndex > textIndex;
   } catch (error) {
@@ -2226,15 +2234,85 @@ function _cleanLayerAbove() {
   }
 }
 
-function _raiseNewTextLayer() {
-  let clipped = false;
+// The clean layer is a top-level pixel layer (smartPaste.js ensureCleanLayer).
+// Lookup by name via ActionManager is O(1) instead of scanning every DOM layer.
+function _cleanLayerAbove() {
   try {
-    clipped = !!get([{ _property: "group" }, TARGET_LAYER]).group;
-    if (clipped) play({ _obj: "ungroup", _target: [TARGET_LAYER] });
-  } catch (releaseError) {
-    if (!(releaseError instanceof PhotoshopError)) console.warn("TypeR: clipping release", (releaseError && releaseError.message) || releaseError);
+    const replies = getMany([
+      [{ _property: "itemIndex" }, TARGET_LAYER],
+      [{ _property: "layerKind" }, CLEAN_LAYER_REF],
+      [{ _property: "itemIndex" }, CLEAN_LAYER_REF],
+      [{ _property: "parentLayerID" }, CLEAN_LAYER_REF],
+    ]);
+    const textIndex = replies[0] && replies[0]._obj !== "error" && replies[0].itemIndex !== undefined
+      ? integerValue(replies[0].itemIndex)
+      : null;
+    const kindReply = replies[1];
+    if (kindReply && kindReply._obj === "error") return false;
+    if (kindReply && kindReply.layerKind === 1 && replies[2] && replies[2]._obj !== "error" && replies[2].itemIndex !== undefined) {
+      const parentReply = replies[3];
+      const nested = parentReply && parentReply._obj !== "error" && typeof parentReply.parentLayerID === "number" && parentReply.parentLayerID > 0;
+      if (!nested && textIndex !== null) return integerValue(replies[2].itemIndex) > textIndex;
+    }
+    return _cleanLayerAboveByDom(textIndex);
+  } catch (error) {
+    return _cleanLayerAboveByDom(null);
   }
-  if (!_cleanLayerAbove()) return;
+}
+
+function _raiseNewTextLayer(skipCleanCheck) {
+  let clipped = false;
+  let cleanAbove = false;
+  let needDomFallback = false;
+  let knownTextIndex = null;
+  if (skipCleanCheck) {
+    try {
+      clipped = !!get([{ _property: "group" }, TARGET_LAYER]).group;
+    } catch (releaseError) {
+      if (!(releaseError instanceof PhotoshopError)) console.warn("TypeR: clipping release", (releaseError && releaseError.message) || releaseError);
+    }
+  } else {
+    try {
+      const replies = getMany([
+        [{ _property: "group" }, TARGET_LAYER],
+        [{ _property: "itemIndex" }, TARGET_LAYER],
+        [{ _property: "layerKind" }, CLEAN_LAYER_REF],
+        [{ _property: "itemIndex" }, CLEAN_LAYER_REF],
+        [{ _property: "parentLayerID" }, CLEAN_LAYER_REF],
+      ]);
+      clipped = !!(replies[0] && replies[0]._obj !== "error" && replies[0].group);
+      knownTextIndex = replies[1] && replies[1]._obj !== "error" && replies[1].itemIndex !== undefined
+        ? integerValue(replies[1].itemIndex)
+        : null;
+      const kindReply = replies[2];
+      if (kindReply && kindReply._obj === "error") {
+        cleanAbove = false;
+      } else if (kindReply && kindReply.layerKind === 1 && replies[3] && replies[3]._obj !== "error" && replies[3].itemIndex !== undefined) {
+        const parentReply = replies[4];
+        const nested = parentReply && parentReply._obj !== "error" && typeof parentReply.parentLayerID === "number" && parentReply.parentLayerID > 0;
+        if (nested || knownTextIndex === null) {
+          needDomFallback = true;
+        } else {
+          cleanAbove = integerValue(replies[3].itemIndex) > knownTextIndex;
+        }
+      } else {
+        needDomFallback = true;
+      }
+    } catch (checkError) {
+      if (!(checkError instanceof PhotoshopError)) console.warn("TypeR: stack check", (checkError && checkError.message) || checkError);
+    }
+  }
+  if (clipped) {
+    try {
+      play({ _obj: "ungroup", _target: [TARGET_LAYER] });
+    } catch (releaseError) {
+      if (!(releaseError instanceof PhotoshopError)) console.warn("TypeR: clipping release", (releaseError && releaseError.message) || releaseError);
+    }
+  }
+  if (needDomFallback) {
+    cleanAbove = _cleanLayerAboveByDom(knownTextIndex);
+  }
+  if (!cleanAbove) return;
   try {
     play({ _obj: "move", _target: [TARGET_LAYER], to: { _ref: "layer", _enum: "ordinal", _value: "front" } });
   } catch (moveError) {
@@ -2242,9 +2320,9 @@ function _raiseNewTextLayer() {
   }
 }
 
-function _makeTextLayer(textProps, skipRaise) {
+function _makeTextLayer(textProps, skipRaise, skipCleanCheck) {
   const result = play({ _obj: "make", _target: [{ _ref: "textLayer" }], using: jamText.toLayerTextObject(textProps) });
-  if (!skipRaise) _raiseNewTextLayer();
+  if (!skipRaise) _raiseNewTextLayer(skipCleanCheck);
   return result;
 }
 
@@ -3649,6 +3727,8 @@ async function toggleCleaningLayers() {
     }
     const idsToHide = _collectVisibleCleaningLayerIds();
     _setLayerVisibilityByIds(idsToHide, false);
+    const storedKeys = Object.keys(hiddenByDocument);
+    if (storedKeys.length >= 32) delete hiddenByDocument[storedKeys[0]];
     hiddenByDocument[documentKey] = idsToHide;
     return "hidden:" + idsToHide.length;
   });
@@ -4683,7 +4763,7 @@ module.exports = {
   _internals: {
     play, playMany, get, getMany, modal, suspendHistory, jamText, PhotoshopError, _hostState, _getLayerStroke, _getLayerText, _setTextContentsOnly, _getDocumentMetrics,
     // smart paste (uxp-src/host/smartPaste.js)
-    _smartConvertToParagraph, _makeTextLayer, _applyMiddleEast, _restoreMiddleEastOffsets, _changeToBoxText, _changeToPointText, _setLayerStroke, _getActiveLayerId,
+    _smartConvertToParagraph, _makeTextLayer, _applyMiddleEast, _restoreMiddleEastOffsets, _changeToBoxText, _changeToPointText, _setLayerStroke, _strokeDescriptor, _getActiveLayerId,
     _layerIsTextLayer, _getLayerTextKey, _getTextLayerSize, _getTextLayerUnit, _getFontList,
     _getCurrentTextLayerBounds, _getCurrentSelectionBounds, _getActiveHistoryIndex,
     // pure helpers, compared with host.js by scripts/testUxpHost.js

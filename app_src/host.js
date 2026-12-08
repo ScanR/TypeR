@@ -787,6 +787,11 @@ function toggleCleaningLayers() {
   }
   var idsToHide = _collectVisibleCleaningLayerIds();
   _setLayerVisibilityByIds(idsToHide, false);
+  var storedKeys = [];
+  for (var k in hiddenByDocument) {
+    if (hiddenByDocument.hasOwnProperty(k)) storedKeys.push(k);
+  }
+  if (storedKeys.length >= 32) delete hiddenByDocument[storedKeys[0]];
   hiddenByDocument[documentKey] = idsToHide;
   return "hidden:" + idsToHide.length;
 }
@@ -2487,26 +2492,56 @@ function _applyRichTextRanges(textParams, textRuns, textLength) {
 // texts under the clean layer). It only decides where the text sits, so a
 // refusal must not fail the paste; Photoshop refuses the move when the
 // layer is already in front.
-function _cleanLayerAbove() {
+// O(1) ActionManager lookup for the top-level pixel "TypeR Clean" layer.
+// Avoids iterating doc.layers[i] (O(N^2) in Photoshop DOM on older versions).
+function _findCleanLayerInfo() {
+  var missing = false;
+  try {
+    var ref = new ActionReference();
+    ref.putName(charID.Layer, _SMART_CLEAN_LAYER);
+    var desc = executeActionGet(ref);
+    var kindKey = stringIDToTypeID("layerKind");
+    var parentKey = stringIDToTypeID("parentLayerID");
+    var isPixel = desc.hasKey(kindKey) && desc.getInteger(kindKey) === 1;
+    var nested = desc.hasKey(parentKey) && desc.getInteger(parentKey) > 0;
+    if (isPixel && !nested) {
+      var indexKey = stringIDToTypeID("itemIndex");
+      var idKey = stringIDToTypeID("layerID");
+      return {
+        id: desc.hasKey(idKey) ? desc.getInteger(idKey) : null,
+        itemIndex: desc.hasKey(indexKey) ? desc.getInteger(indexKey) : null
+      };
+    }
+  } catch (nameError) {
+    missing = true;
+  }
+  if (missing) return null;
   try {
     var doc = app.activeDocument;
     var layers = doc.layers;
-    var clean = null;
     for (var i = 0; i < layers.length; i++) {
       var layer = layers[i];
       if (layer.typename === "ArtLayer" && layer.name === _SMART_CLEAN_LAYER && layer.kind === LayerKind.NORMAL) {
-        clean = layer;
-        break;
+        return { id: layer.id, itemIndex: layer.itemIndex };
       }
     }
-    if (!clean) return false;
-    return clean.itemIndex > doc.activeLayer.itemIndex;
+  } catch (domError) {}
+  return null;
+}
+
+function _cleanLayerAbove() {
+  try {
+    var clean = _findCleanLayerInfo();
+    if (!clean || clean.itemIndex === null) return false;
+    var indexKey = stringIDToTypeID("itemIndex");
+    var textIndex = _getCurrent(charID.Layer, indexKey).getInteger(indexKey);
+    return clean.itemIndex > textIndex;
   } catch (e) {
     return false;
   }
 }
 
-function _raiseNewTextLayer() {
+function _raiseNewTextLayer(skipCleanCheck) {
   var target = new ActionReference();
   target.putEnumerated(charID.Layer, charID.Ordinal, charID.Target);
   try {
@@ -2517,7 +2552,7 @@ function _raiseNewTextLayer() {
       executeAction(charIDToTypeID("Ungr"), release, DialogModes.NO);
     }
   } catch (releaseError) {}
-  if (!_cleanLayerAbove()) return;
+  if (skipCleanCheck || !_cleanLayerAbove()) return;
   try {
     var destination = new ActionReference();
     destination.putEnumerated(charID.Layer, charID.Ordinal, charIDToTypeID("Frnt"));
@@ -5930,35 +5965,53 @@ function _smartSelectPolygon(polygon) {
 }
 
 // The document's "TypeR Clean" layer, created above the topmost pixel layer
-// (under every text layer) the first time
+// (under every text layer) the first time. Returns its layer ID.
 function _smartCleanLayer() {
+  var existing = _findCleanLayerInfo();
+  if (existing && existing.id !== null) {
+    _selectLayerById(existing.id);
+    return existing.id;
+  }
   var doc = app.activeDocument;
   var layers = doc.layers;
   var anchor = null;
   for (var i = 0; i < layers.length; i++) {
     var layer = layers[i];
     if (layer.typename !== "ArtLayer") continue;
-    if (layer.name === _SMART_CLEAN_LAYER && layer.kind === LayerKind.NORMAL) return layer;
+    if (layer.name === _SMART_CLEAN_LAYER && layer.kind === LayerKind.NORMAL) {
+      doc.activeLayer = layer;
+      return _getActiveLayerId();
+    }
     if (!anchor && layer.kind !== LayerKind.TEXT) anchor = layer;
   }
   if (anchor) doc.activeLayer = anchor;
   var created = doc.artLayers.add();
   created.name = _SMART_CLEAN_LAYER;
-  return created;
+  return _getActiveLayerId();
 }
 
-function _smartPaintCleanup(plan) {
-  var doc = app.activeDocument;
-  doc.activeLayer = _smartCleanLayer();
+function _smartPaintCleanup(plan, cachedCleanId) {
+  var cleanId = cachedCleanId || null;
+  if (cleanId !== null) {
+    _selectLayerById(cleanId);
+  } else {
+    cleanId = _smartCleanLayer();
+  }
   _smartSelectPolygon(plan.cleanupPolygon);
-  if (plan.cleanupInset > 0) doc.selection.contract(new UnitValue(plan.cleanupInset, "px"));
+  if (plan.cleanupInset > 0) _modifySelectionBounds(-plan.cleanupInset);
   var rgb = plan.fillRGB || { red: 255, green: 255, blue: 255 };
-  var color = new SolidColor();
-  color.rgb.red = rgb.red;
-  color.rgb.green = rgb.green;
-  color.rgb.blue = rgb.blue;
-  doc.selection.fill(color, ColorBlendMode.NORMAL, 100, false);
-  doc.selection.deselect();
+  var colorDesc = new ActionDescriptor();
+  colorDesc.putDouble(charIDToTypeID("Rd  "), rgb.red);
+  colorDesc.putDouble(charIDToTypeID("Grn "), rgb.green);
+  colorDesc.putDouble(charIDToTypeID("Bl  "), rgb.blue);
+  var fillDesc = new ActionDescriptor();
+  fillDesc.putEnumerated(charIDToTypeID("Usng"), charIDToTypeID("FlCn"), charIDToTypeID("Clr "));
+  fillDesc.putObject(charIDToTypeID("Clr "), charIDToTypeID("RGBC"), colorDesc);
+  fillDesc.putUnitDouble(charIDToTypeID("Opct"), charIDToTypeID("#Prc"), 100);
+  fillDesc.putEnumerated(charIDToTypeID("Md  "), charIDToTypeID("BlnM"), charIDToTypeID("Nrml"));
+  executeAction(charIDToTypeID("Fl  "), fillDesc, DialogModes.NO);
+  _deselect();
+  return cleanId;
 }
 
 function _smartMakeText(params) {
@@ -5966,7 +6019,7 @@ function _smartMakeText(params) {
     jamEngine.jsonPlay("make", {
       target: ["<reference>", [["textLayer", ["<class>", null]]]],
       using: jamText.toLayerTextObject(params)
-    });
+    }, undefined, true);
   } catch (makeError) {
     // Older hosts reject directionType/textComposerEngine in a make: strip
     // them, retry, then set the direction on the new layer
@@ -5983,7 +6036,7 @@ function _smartMakeText(params) {
     jamEngine.jsonPlay("make", {
       target: ["<reference>", [["textLayer", ["<class>", null]]]],
       using: jamText.toLayerTextObject(params)
-    });
+    }, undefined, true);
     _applyTextDirection(direction);
   }
 }
@@ -6056,10 +6109,10 @@ function _smartSettleInk(session, knownInk) {
   if (offset) _moveLayer(offset.dx, offset.dy);
 }
 
-function _smartPlaceText(session, pointText) {
+function _smartPlaceText(session, pointText, skipCleanCheck) {
   var params = session.text.params;
   _smartMakeText(params);
-  _raiseNewTextLayer();
+  _raiseNewTextLayer(skipCleanCheck);
   var ranges = params.layerText.textStyleRange;
   if (ranges && ranges[0]) _applyMiddleEast(ranges[0].textStyle);
   // A point text set to point again (what Align does) moves its ink by a few
@@ -6083,23 +6136,27 @@ function _smartPlaceText(session, pointText) {
 function _smartPasteCommitRun() {
   var state = _hostState.smartCommit;
   var sessions = state.data.sessions || [];
+  var cachedCleanId = null;
   try {
     for (var i = 0; i < sessions.length; i++) {
       var plan = sessions[i].plan;
+      var cleaned = false;
       if (plan.autoClean && plan.cleanupPolygon) {
         // Back on the user's layer afterwards when it sits above the clean
         // layer: it decides the text's folder. Below it, the clean layer stays
         // active, so the text is made above the fill whatever the stack.
         var activeId = _safeActiveLayerId();
-        _smartPaintCleanup(plan);
-        var cleanId = _safeActiveLayerId();
-        if (activeId !== null && activeId !== cleanId && _layerStackIndex(activeId) > _layerStackIndex(cleanId)) {
+        cachedCleanId = _smartPaintCleanup(plan, cachedCleanId);
+        cleaned = true;
+        if (activeId !== null && activeId !== cachedCleanId && _layerStackIndex(activeId) > _layerStackIndex(cachedCleanId)) {
           _selectLayerById(activeId);
         }
       }
-      try { app.activeDocument.selection.deselect(); } catch (deselectError) {}
+      if (!cleaned) {
+        try { _deselect(); } catch (deselectError) {}
+      }
       // Each text has its own type; a request without one has the setting
-      var id = _smartPlaceText(sessions[i], sessions[i].pointText === undefined ? !!state.data.pointText : !!sessions[i].pointText);
+      var id = _smartPlaceText(sessions[i], sessions[i].pointText === undefined ? !!state.data.pointText : !!sessions[i].pointText, cleaned);
       state.layerIds.push(id);
     }
   } catch (runError) {
