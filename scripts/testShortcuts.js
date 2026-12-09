@@ -119,6 +119,7 @@ assert(
 );
 
 const utilityCalls = [];
+const storedPayloads = [];
 let windowTooShortForTextShapeR = false;
 let selectionSnapshot = { selection: null, layers: [{ id: 10 }, { id: 20 }] };
 const transformedCommands = babel.transformSync(commandSource, {
@@ -159,7 +160,10 @@ const mockRequire = (request) => {
   }
   if (request === "./textLayerPayload") {
     return {
-      buildStoredSelectionPayload: () => ({ texts: [], styles: [] }),
+      buildStoredSelectionPayload: (input) => {
+        storedPayloads.push(input);
+        return { texts: [], styles: [] };
+      },
       buildSelectedLayerPayload: ({ layerIds }) => ({
         items: layerIds.map((layerId, index) => ({ layerId, text: `line-${index}` })),
         lineEntries: layerIds.map((_, index) => ({ lineIndex: index, styleId: "style-1" })),
@@ -708,6 +712,17 @@ assert.deepStrictEqual(defaultShortcuts.decrease, ["CTRL", "ALT", "D"]);
   });
   assert.deepStrictEqual(taken.shortcuts.previous, ["CTRL", "TAB"], "The old default stays when the new one is taken");
   assert.strictEqual(taken.migrated, false);
+}
+
+// The Paste button passes its slice of the state, without the script's lines:
+// a multi-bubble paste reads them from the store
+{
+  storedPayloads.length = 0;
+  const lines = [{ text: "Oh ?" }, { text: "Je vais l'ouvrir !" }];
+  const full = { multiBubbleMode: true, storedSelections: [{ left: 0, top: 0, right: 50, bottom: 50, lineIndex: 0 }], lines, currentLineIndex: 0, styles: [], textScale: null };
+  commandModule.exports.pasteInSelection({ state: { multiBubbleMode: true, storedSelections: full.storedSelections }, getState: () => full, dispatch: () => {} });
+  assert.strictEqual(storedPayloads.length, 1, "the stored selections are pasted");
+  assert.strictEqual(storedPayloads[0].lines, lines, "with the script's lines from the store");
 }
 
 console.log("shortcut registry tests passed");
