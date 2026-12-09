@@ -1571,7 +1571,7 @@ const SettingsModal = React.memo(function SettingsModal() {
                         />
                       </div>
                       <div className="field-descr">
-                        {locale.settingsSmartPasteMinScaleHelp || "To fit a small bubble, the text may shrink down to this share of the style size (50-100)."}
+                        {locale.settingsSmartPasteMinScaleHelp || "To fit a small bubble, the text may shrink down to this share of the style size (50-100). Magic Wand bubbles only: a selection drawn by hand keeps the style size."}
                       </div>
                     </div>
                     <div className="field">

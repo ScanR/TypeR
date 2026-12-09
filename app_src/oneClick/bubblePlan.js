@@ -517,9 +517,10 @@ export const isAxisRectangle = (rawPath) => {
 // The source of a capture: the trigger's, or for a manual Paste a rectangle
 // when the selection is one, the wand route otherwise. A Magic Wand click in a
 // square box gives a marquee's outline: the user's last selection tells them apart.
+// An outline drawn by hand (Lasso, Elliptical Marquee) stays the user's own.
 export const captureSource = (trigger, rawPath) => {
   const source = trigger && trigger.source;
   if (source === "wand" || source === "rectangle" || source === "lasso") return source;
-  if (!rawPath || !isAxisRectangle(rawPath)) return "wand";
+  if (!rawPath || !isAxisRectangle(rawPath)) return rawPath && trigger && trigger.lastSource === "lasso" ? "lasso" : "wand";
   return trigger && trigger.lastSource === "wand" ? "wand" : "rectangle";
 };

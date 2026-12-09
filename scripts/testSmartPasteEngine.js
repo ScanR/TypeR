@@ -216,6 +216,12 @@ const linesInside = (session) => {
   assert.ok(shrunk.sessions[0].text.size < 24 && shrunk.sessions[0].text.size >= 24 * 0.7 - 1e-6, "shrunk size " + shrunk.sessions[0].text.size);
   assert.strictEqual(shrunk.sessions[0].text.tier, "range");
   linesInside(shrunk.sessions[0]);
+  // The same outline drawn by hand (an Elliptical Marquee or a Lasso): the
+  // style size, whatever the minimum
+  const drawn = await prepareSmartPaste({
+    trigger: { source: "lasso" }, lines: [line("Attends-moi devant la porte du magasin.")], roleStyles: {}, settings: { hyphenation: "off", minScale: 0.7 },
+  }, adapterFor({ ...smallInput, source: "lasso", click: null }));
+  assert.ok(Math.abs(drawn.sessions[0].text.size - 24) < 1e-6, "a hand-drawn selection keeps the style size: " + drawn.sessions[0].text.size);
 
   // Too much text for a tiny bubble: it overflows the bubble at the smallest
   // size, on its centre, instead of leaving it to the classic paste
@@ -428,6 +434,11 @@ const linesInside = (session) => {
   assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "rectangle" }, squarePath), "rectangle");
   assert.strictEqual(bubblePlan.captureSource({ source: "manual" }, squarePath), "rectangle");
   assert.strictEqual(bubblePlan.captureSource({ source: "rectangle" }, squarePath), "rectangle");
+  // A manual Paste in an outline drawn by hand stays a lasso; the wand's own is a bubble
+  const roundPath = pathOf([small]);
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "lasso" }, roundPath), "lasso");
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "wand" }, roundPath), "wand");
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual" }, roundPath), "wand");
 
   // Double bubble: two lines, one per chamber, clicked chamber first
   const outline = peanut([400, 500], [640, 500], 160);

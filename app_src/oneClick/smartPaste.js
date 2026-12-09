@@ -229,6 +229,7 @@ const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
       throw new SmartPasteError("shape", error && error.message);
     }
   }
+  const handDrawn = !input.openPlan && (input.source === "rectangle" || input.source === "lasso");
   const wanted = settings.distribute === false ? 1 : Math.min(3, lines.length);
   const chambers = wanted > 1 && plan.source === "wand" && plan.connected && subpaths ? chambersFor(input, plan, subpaths, wanted, { autoClean: !!settings.autoClean, forceSplit: !!settings.forceSplit }) : [plan];
   const breakPoints = breakPointsFor(settings.hyphenation || "off");
@@ -263,7 +264,9 @@ const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
       resolveRunStyle: adapter.resolveRunStyle,
       breakPoints,
       hyphenationLanguage: settings.hyphenation || "off",
-      sizePolicy: { minScale: (settings.minScale > 0 ? settings.minScale : 0.75) / enlargedBy, fixed: !!settings.keepSize },
+      // Only a bubble the Magic Wand found may shrink the text: a selection
+      // drawn by hand is the room the user wants it set in, at its size
+      sizePolicy: { minScale: (handDrawn ? 1 : settings.minScale > 0 ? settings.minScale : 0.75) / enlargedBy, fixed: !!settings.keepSize },
     };
     let text;
     try {
