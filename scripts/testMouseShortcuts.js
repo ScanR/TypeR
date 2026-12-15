@@ -33,6 +33,54 @@ const opens = (psScript.match(/\{/g) || []).length;
 const closes = (psScript.match(/\}/g) || []).length;
 assert.strictEqual(opens, closes, "Generated PowerShell has unbalanced braces");
 
+// --- the command that starts it --------------------------------------------
+// Reported: antivirus programs flag the Legacy panel on Windows. A hidden
+// PowerShell given a base64 -EncodedCommand is what they look for: the script
+// is a plain file started with -File, and the encoded command is only the
+// fallback (folder that cannot be written, policy that refuses script files).
+{
+  const os = require("os");
+  const load = require("./helpers/loadAppModule")();
+  const { buildWatcherCommand, WATCHER_SCRIPT_NAME } = load("app_src/foregroundWatcherCommand.js");
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "typer-watcher-"));
+  try {
+    const node = { fs, path };
+    const encode = (text) => Buffer.from(text, "utf16le").toString("base64");
+    const launch = buildWatcherCommand({ node, folder, script: psScript, encode });
+    const file = path.join(folder, WATCHER_SCRIPT_NAME);
+    assert.strictEqual(launch.command, "powershell.exe");
+    assert.deepStrictEqual(launch.args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    assert.strictEqual(launch.usesFile, true);
+    assert(!launch.args.some((arg) => /encodedcommand|^-e(nc?)?$/i.test(arg)), "No encoded command when the script file can be written");
+    assert(!launch.args.some((arg) => /hidden/i.test(arg)), "The window is hidden by the spawn option, not by a PowerShell flag");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), psScript, "The file is the very script the encoded command ran");
+    assert(/^[\x20-\x7e]+$/.test(psScript), "Plain ASCII: Windows PowerShell reads the file the same with or without a BOM");
+
+    // Written once: a start does not rewrite a file that is already right
+    const written = [];
+    const counting = { path, fs: Object.assign(Object.create(fs), { writeFileSync: (...args) => { written.push(args[0]); return fs.writeFileSync(...args); } }) };
+    buildWatcherCommand({ node: counting, folder, script: psScript, encode });
+    assert.deepStrictEqual(written, []);
+    buildWatcherCommand({ node: counting, folder, script: psScript + " ", encode });
+    assert.deepStrictEqual(written, [file], "A new version of the script replaces the file");
+
+    // Fallbacks: the same script, encoded as before
+    const encoded = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encode(psScript)];
+    const readOnly = { path, fs: Object.assign(Object.create(fs), { writeFileSync: () => { throw Object.assign(new Error("denied"), { code: "EPERM" }); } }) };
+    const missing = path.join(folder, "missing");
+    assert.deepStrictEqual(buildWatcherCommand({ node: readOnly, folder: missing, script: psScript, encode }).args, encoded, "A folder that cannot be written");
+    assert.deepStrictEqual(buildWatcherCommand({ node, folder, script: psScript, encode, allowFile: false }).args, encoded, "A machine that refused the script file");
+    assert.deepStrictEqual(buildWatcherCommand({ node: null, folder, script: psScript, encode }).args, encoded, "No file access");
+    assert.strictEqual(Buffer.from(encoded[5], "base64").toString("utf16le"), psScript);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+
+  assert(/buildWatcherCommand\(\{ node, folder: path, script: psScript, encode: toBase64Utf16le, allowFile: !foregroundWatcher\.fileRefused \}\)/.test(utilsSource),
+    "The panel starts the watcher from the built command");
+  assert(/spawn\(launch\.command, launch\.args, \{\s*windowsHide: true/.test(utilsSource), "The watcher window stays hidden");
+  assert(/if \(launch\.usesFile && !answered\) foregroundWatcher\.fileRefused = true;/.test(utilsSource),
+    "A script file that ends without a line is not started again");
+}
+
 // --- watcher line parsing --------------------------------------------------
 
 const watcherBlock = slice(utilsSource, "const mouseShortcutListeners", "const startForegroundWatcher", "watcher bridge");

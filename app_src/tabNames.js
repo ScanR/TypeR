@@ -56,13 +56,74 @@ const cleanHeadingLine = (line) => {
   return heading;
 };
 
-const getChapterHeading = (rawLines) => {
-  const lines = rawLines.filter((line) => line.trim()).slice(0, HEADING_SEARCH_LINES);
-  for (let i = 0; i < lines.length; i++) {
-    const match = CHAPTER_HEADING.exec(cleanHeadingLine(lines[i]));
-    if (match) return match[1] + " " + match[2];
+const buildPrefixLookup = (prefixes) => {
+  const byFirstChar = new Map();
+  for (let i = 0; i < (prefixes || []).length; i++) {
+    const prefix = prefixes[i];
+    if (!prefix) continue;
+    const ch = prefix[0];
+    let list = byFirstChar.get(ch);
+    if (!list) {
+      list = [];
+      byFirstChar.set(ch, list);
+    }
+    list.push(prefix);
   }
-  return null;
+  byFirstChar.forEach((list) => list.sort((a, b) => b.length - a.length));
+  return byFirstChar;
+};
+
+const matchLongestPrefix = (byFirstChar, line, fallback) => {
+  let best = fallback || "";
+  if (!line) return best;
+  const list = byFirstChar.get(line[0]);
+  if (!list) return best;
+  for (let i = 0; i < list.length; i++) {
+    const prefix = list[i];
+    if (prefix.length <= best.length) break;
+    if (line.startsWith(prefix)) return prefix;
+  }
+  return best;
+};
+
+const hasAnyPrefix = (byFirstChar, line) => {
+  if (!line) return false;
+  const list = byFirstChar.get(line[0]);
+  if (!list) return false;
+  for (let i = 0; i < list.length; i++) {
+    if (line.startsWith(list[i])) return true;
+  }
+  return false;
+};
+
+// Iterate lines of text without allocating a full split() array on 1,000+ line scripts.
+const forEachLine = (text, fn) => {
+  let start = 0;
+  const len = text.length;
+  while (start <= len) {
+    const nl = text.indexOf("\n", start);
+    const end = nl === -1 ? len : nl;
+    const line = text.slice(start, end);
+    if (fn(line) === false) return;
+    if (nl === -1) return;
+    start = nl + 1;
+  }
+};
+
+const getChapterHeading = (text) => {
+  let found = null;
+  let nonEmpty = 0;
+  forEachLine(text, (line) => {
+    if (!line.trim()) return true;
+    nonEmpty++;
+    const match = CHAPTER_HEADING.exec(cleanHeadingLine(line));
+    if (match) {
+      found = match[1] + " " + match[2];
+      return false;
+    }
+    return nonEmpty < HEADING_SEARCH_LINES;
+  });
+  return found;
 };
 
 const shortenLine = (line) => {
@@ -74,28 +135,39 @@ const shortenLine = (line) => {
 
 // The first real sentence of a script, like an untitled editor tab. Reactions
 // ("Ouah !") say little, and a script being typed has no stable first line yet.
-const getFirstLineName = (rawLines, { ignorePrefixes = [], stylePrefixes = [] }) => {
-  const lines = [];
-  rawLines.forEach((rawLine) => {
-    if (!rawLine.trim() || parsePageMarker(rawLine)) return;
-    if (ignorePrefixes.some((prefix) => prefix && rawLine.startsWith(prefix))) return;
-    const stylePrefix = stylePrefixes.reduce(
-      (longest, prefix) => (prefix && prefix.length > longest.length && rawLine.startsWith(prefix) ? prefix : longest),
-      rawLine.startsWith("//:") ? "//:" : rawLine.startsWith("//") ? "//" : ""
-    );
+const getFirstLineName = (text, { ignorePrefixLookup, stylePrefixLookup, ignorePrefixes = [], stylePrefixes = [] }) => {
+  const ignoreMap = ignorePrefixLookup || buildPrefixLookup(ignorePrefixes);
+  const styleMap = stylePrefixLookup || buildPrefixLookup(stylePrefixes);
+  let validCount = 0;
+  let sentence = null;
+  forEachLine(text, (rawLine) => {
+    if (!rawLine.trim() || parsePageMarker(rawLine)) return true;
+    if (hasAnyPrefix(ignoreMap, rawLine)) return true;
+    const fallback = rawLine.startsWith("//:") ? "//:" : rawLine.startsWith("//") ? "//" : "";
+    const stylePrefix = matchLongestPrefix(styleMap, rawLine, fallback);
     const line = rawLine.slice(stylePrefix.length).replace(/[*_~`\\]/g, "").replace(/\s+/g, " ").trim();
-    if (line) lines.push(line);
+    if (!line) return true;
+    validCount++;
+    if (
+      sentence === null &&
+      line.replace(/[\s\d.,;:!?…'’"«»“”()[\]–—-]/g, "").length >= MIN_LINE_NAME_LETTERS
+    ) {
+      sentence = line;
+    }
+    // Stop scanning once both minimum line count and first real sentence are found
+    if (validCount >= MIN_SCRIPT_LINES && sentence !== null) return false;
+    return true;
   });
-  if (lines.length < MIN_SCRIPT_LINES) return null;
-  const sentence = lines.find(
-    (line) => line.replace(/[\s\d.,;:!?…'’"«»“”()[\]–—-]/g, "").length >= MIN_LINE_NAME_LETTERS
-  );
-  return sentence ? shortenLine(sentence) : null;
+  if (validCount < MIN_SCRIPT_LINES || sentence === null) return null;
+  return shortenLine(sentence);
 };
 
 const getAutoTabName = (tab, options = {}) => {
-  const rawLines = String(tab.text || "").split("\n");
-  return getPagesFolderName(tab.images) || getChapterHeading(rawLines) || getFirstLineName(rawLines, options);
+  const folder = getPagesFolderName(tab.images);
+  if (folder) return folder;
+  const text = String(tab.text || "");
+  if (!text) return null;
+  return getChapterHeading(text) || getFirstLineName(text, options);
 };
 
 const followsContent = (tab, label) =>
@@ -105,10 +177,15 @@ const followsContent = (tab, label) =>
 const applyAutoTabNames = (tabs, { label, ...options }) => {
   // Names the user chose are never taken, whatever the order of the tabs
   const taken = new Set(tabs.filter((tab) => !followsContent(tab, label)).map((tab) => tab.name));
+  const lookupOptions = {
+    ...options,
+    ignorePrefixLookup: buildPrefixLookup(options.ignorePrefixes),
+    stylePrefixLookup: buildPrefixLookup(options.stylePrefixes),
+  };
   let changed = false;
   const named = tabs.map((tab) => {
     if (!followsContent(tab, label)) return tab;
-    const base = getAutoTabName(tab, options);
+    const base = getAutoTabName(tab, lookupOptions);
     let name;
     if (base) {
       name = base;

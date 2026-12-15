@@ -19,6 +19,7 @@ const {
   createPageImageLookup,
   getImageForPage,
   getImagePageNumber,
+  getImageSpreadPages,
 } = mappingModule.exports;
 
 assert.strictEqual(getImagePageNumber({ name: "chap016_023.psd" }), 23);
@@ -56,6 +57,27 @@ assert.strictEqual(
   getImageForPage(duplicatePages, 1, duplicateLookup),
   duplicatePages[0],
   "Duplicate page numbers must preserve positional matching"
+);
+
+// A spread named after its pages is the page of each of them
+assert.deepStrictEqual(getImageSpreadPages({ name: "02-03.psd" }), [2]);
+assert.deepStrictEqual(getImageSpreadPages({ name: "ch4_02-ch4_03.psd" }), [2]);
+assert.deepStrictEqual(getImageSpreadPages({ name: "02-03-04.psd" }), [2, 3]);
+assert.deepStrictEqual(getImageSpreadPages({ name: "chap016_023.psd" }), []);
+assert.deepStrictEqual(getImageSpreadPages({ name: "page-24-final.psd" }), [], "every part must end with a number");
+assert.deepStrictEqual(getImageSpreadPages({ name: "12-03.psd" }), [], "a chapter and a page don't follow one another");
+const withSpreads = ["01.psd", "02-03.psd", "04-05.psd", "06.psd"].map((name) => ({ name }));
+const spreadLookup = createPageImageLookup(withSpreads);
+assert.deepStrictEqual(
+  [1, 2, 3, 4, 5, 6].map((page) => getImageForPage(withSpreads, page, spreadLookup).name),
+  ["01.psd", "02-03.psd", "02-03.psd", "04-05.psd", "04-05.psd", "06.psd"]
+);
+// A page that has its own file stays that file's
+const chapterPages = ["2-1.jpg", "2-2.jpg", "2-3.jpg", "2-4.jpg"].map((name) => ({ name }));
+const chapterLookup = createPageImageLookup(chapterPages);
+assert.deepStrictEqual(
+  [1, 2, 3, 4].map((page) => getImageForPage(chapterPages, page, chapterLookup).name),
+  ["2-1.jpg", "2-2.jpg", "2-3.jpg", "2-4.jpg"]
 );
 
 console.log("page image mapping tests passed");

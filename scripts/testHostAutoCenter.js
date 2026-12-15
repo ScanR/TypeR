@@ -494,6 +494,7 @@ const stack = [
 Object.assign(box, {
   _getCurrent: () => descriptor({ numberOfLayers: stack.length }),
   _getLayerByIndex: (index) => stack[stack.length - index],
+  _getLayerPropertyByIndex: (prop, index) => stack[stack.length - index],
   _getBoundsFromDescriptor: (b) => b,
 });
 vm.runInContext(source.slice(source.indexOf("function _textNeighbours("), source.indexOf("// Centres the active text layer on `rect`")), box);

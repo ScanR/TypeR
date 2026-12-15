@@ -22,11 +22,11 @@ const collectSource = hostSource.slice(collectStart, toggleStart);
   'stringIDToTypeID("layerSection")',
   'stringIDToTypeID("layerSectionStart")',
   'stringIDToTypeID("layerSectionEnd")',
-  "!layer.hasKey(charID.Text)",
-  "!layer.getBoolean(charID.Background)",
-  "layer.getBoolean(charID.Visible)",
-  "!layer.hasKey(charID.AdjustmentLayer)",
-  "layer.getInteger(charID.LayerID)",
+  "charID.Text",
+  "charID.Background",
+  "charID.Visible",
+  "charID.AdjustmentLayer",
+  "charID.LayerID",
 ].forEach((term) => {
   assert(collectSource.includes(term), `Cleaning-layer filter is missing: ${term}`);
 });

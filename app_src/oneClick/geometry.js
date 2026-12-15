@@ -1551,7 +1551,7 @@ export const planCleanup = (p) => {
     if (b.width >= pageW * 0.98 && b.height >= pageH * 0.98) {
       return { skip: "The selection leaked across the page." };
     }
-    const bodyOnly = bodyBounds(polygon, b);
+    const bodyOnly = p.layoutBounds || bodyBounds(polygon, b);
     if (!isFinite(bodyOnly.width) || !isFinite(bodyOnly.height) || bodyOnly.width < 4 || bodyOnly.height < 4) {
       return { skip: "Could not reconstruct a usable bubble interior." };
     }
@@ -1636,7 +1636,7 @@ export const planCleanup = (p) => {
   } else {
     return { skip: "Auto Clean could not read this bubble background." };
   }
-  const body = bodyBounds(polygon, b);
+  const body = p.layoutBounds || bodyBounds(polygon, b);
   if (polygon.length < 3 || body.width < 24 || body.height < 24) {
     return { skip: "Auto Clean could not reconstruct the usable bubble interior." };
   }

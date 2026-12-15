@@ -692,12 +692,28 @@ const stripMarkdownForMeasure = (text) => String(text || "")
 
 const visibleLength = (text) => stripMarkdownForMeasure(text).length;
 
+// Shapes are made for the text of a bubble. The search for them grows much
+// faster than the text (0.1 s at 400 characters, 1 s at 1000, 8 s at 2000),
+// and nothing else answers meanwhile: a longer text gets no shapes.
+const MAX_SHAPED_LENGTH = 400;
+const isTextShapeRTextTooLong = (text) => visibleLength(normalizeText(text)) > MAX_SHAPED_LENGTH;
+
+// Precomputed ASCII character width table (avoids 4 regex tests per char)
+const ASCII_CHAR_WIDTH = new Float64Array(128);
+for (let c = 0; c < 128; c++) {
+  const ch = String.fromCharCode(c);
+  if (/\s/.test(ch) || /[ilI.,;:!|']/.test(ch)) ASCII_CHAR_WIDTH[c] = 0.45;
+  else if (/[mwMW@#%&]/.test(ch)) ASCII_CHAR_WIDTH[c] = 1.32;
+  else if (c >= 65 && c <= 90) ASCII_CHAR_WIDTH[c] = 1.12;
+  else ASCII_CHAR_WIDTH[c] = 1;
+}
+
 const getCharWidth = (char) => {
   if (!char) return 0;
-  if (/\s/.test(char)) return 0.45;
-  if (/[ilI.,;:!|'’]/.test(char)) return 0.45;
-  if (/[mwMW@#%&]/.test(char)) return 1.32;
-  if (/[A-ZÀÂÄÉÈÊËÎÏÔÖÙÛÜ]/.test(char)) return 1.12;
+  const code = char.charCodeAt(0);
+  if (code < 128) return ASCII_CHAR_WIDTH[code];
+  if (code === 0x2019 || /\s/.test(char)) return 0.45;
+  if (/[ÀÂÄÉÈÊËÎÏÔÖÙÛÜ]/.test(char)) return 1.12;
   return 1;
 };
 
@@ -705,7 +721,8 @@ const visibleWidth = (text) => {
   const clean = stripMarkdownForMeasure(text);
   let width = 0;
   for (let index = 0; index < clean.length; index++) {
-    width += getCharWidth(clean[index]);
+    const code = clean.charCodeAt(index);
+    width += code < 128 ? ASCII_CHAR_WIDTH[code] : getCharWidth(clean[index]);
   }
   return width;
 };
@@ -718,7 +735,16 @@ const tokenLength = (token) => {
 
 const lineText = (tokens) => tokens.map((token) => token.text).join(" ").trim();
 
-const lineLength = (tokens) => visibleWidth(lineText(tokens));
+const lineLength = (tokens) => {
+  if (!tokens || !tokens.length) return 0;
+  if (preserveSpaces) return visibleWidth(lineText(tokens));
+  let sum = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    sum += tokenLength(tokens[i]);
+  }
+  if (tokens.length > 1) sum += (tokens.length - 1) * 0.45;
+  return sum;
+};
 
 const isVowel = (char) => VOWELS.indexOf(char) !== -1;
 
@@ -2531,7 +2557,7 @@ const mergeRankings = (current, classic, limit, allowHyphenation) => {
 
 const generateTextShapeRVariants = (text, options = {}) => {
   const normalized = normalizeText(text);
-  if (!normalized) return [];
+  if (!normalized || visibleLength(normalized) > MAX_SHAPED_LENGTH) return [];
   const cacheKey = `list:${getVariantCacheKey(normalized, options)}`;
   const cached = variantCache.get(cacheKey);
   if (cached) return cached;
@@ -2551,6 +2577,7 @@ const generateTextShapeRVariants = (text, options = {}) => {
 };
 
 const rankTextShapeRVariants = (normalized, options) => {
+  if (visibleLength(normalized) > MAX_SHAPED_LENGTH) return [];
   const cacheKey = `${classicRanking ? "classic" : "current"}:${getVariantCacheKey(normalized, options)}`;
   const cached = variantCache.get(cacheKey);
   if (cached) return cached;
@@ -2798,9 +2825,16 @@ const rankTextShapeRVariants = (normalized, options) => {
   // toward the top instead of letting generic aesthetics out-score them.
   const EXEMPLAR_RECALL_BONUS = 480;
   if (tuning.exemplars && tuning.exemplars.length) {
+    // Hoist normalized text join outside the exemplar loop (avoids up to 600
+    // redundant resolveTextLanguage + regex runs per generation)
+    const normalizedJoined = joinShapedText(normalized);
     tuning.exemplars.forEach((exemplar) => {
-      if (joinShapedText(exemplar.lines.join(" ")) !== joinShapedText(normalized)) return;
-      if (preserveSpaces && normalizeText(exemplar.lines.join(" ")) !== normalized) return;
+      if (exemplar.__joined == null) {
+        exemplar.__rawJoined = exemplar.lines.join(" ");
+        exemplar.__joined = joinShapedText(exemplar.__rawJoined);
+      }
+      if (exemplar.__joined !== normalizedJoined) return;
+      if (preserveSpaces && normalizeText(exemplar.__rawJoined) !== normalized) return;
       if (!exemplarContextMatches(exemplar, aspect, bubbleSignature)) return;
       const exemplarText = exemplar.lines.join("\n");
       if (resultMap.has(exemplarText)) {
@@ -2844,16 +2878,19 @@ const rankTextShapeRVariants = (normalized, options) => {
   // a shorter list of good shapes beats a full list padded with ugly ones
   const widthCap = (scoringProfile.maxLineWidth || 28) * 1.05;
   variants.forEach((variant) => {
-    variant.badness = variant.injected
-      ? 0
-      : getSilhouetteBadness(variant.lines.map(visibleWidth), widthCap);
+    if (variant.injected) {
+      variant.badness = 0;
+      return;
+    }
+    variant.__widths = variant.lines.map(visibleWidth);
+    variant.badness = getSilhouetteBadness(variant.__widths, widthCap);
   });
   // Shapes close to a context-matched exemplar ARE the user's style: soften
   // the generic quality gates instead of letting them censor that style
   if (exemplarCurves.length) {
     variants.forEach((variant) => {
       if (variant.injected || variant.lines.length < 2 || variant.badness <= CLEAN_SILHOUETTE_BADNESS) return;
-      const curve = resampleSilhouette(variant.lines.map(visibleWidth));
+      const curve = resampleSilhouette(variant.__widths || variant.lines.map(visibleWidth));
       if (!curve) return;
       let best = Infinity;
       exemplarCurves.forEach((exemplarCurve) => {
@@ -3199,4 +3236,4 @@ const recordTextShapeRFeedback = (layerText, options = {}, currentTuning = null)
   };
 };
 
-export { setPreserveTextShapeRSpaces, registerTextShapeRPatterns, setTextShapeRInterfaceLanguage, frenchHyphenPoints, generateTextShapeRVariants, generateManualTextShapeRVariant, estimateManualLineCount, setDehyphenationEnabled, setTextShapeRTuning, sanitizeTuning as sanitizeTextShapeRTuning, recordTextShapeRFeedback, retrainTextShapeRRanker, isTextShapeRLineModelStale, refitTextShapeRLineModel, scheduleTextShapeRLineModelRefit, visibleLength, visibleWidth };
+export { setPreserveTextShapeRSpaces, registerTextShapeRPatterns, setTextShapeRInterfaceLanguage, frenchHyphenPoints, generateTextShapeRVariants, generateManualTextShapeRVariant, estimateManualLineCount, isTextShapeRTextTooLong, setDehyphenationEnabled, setTextShapeRTuning, sanitizeTuning as sanitizeTextShapeRTuning, recordTextShapeRFeedback, retrainTextShapeRRanker, isTextShapeRLineModelStale, refitTextShapeRLineModel, scheduleTextShapeRLineModelRefit, visibleLength, visibleWidth };

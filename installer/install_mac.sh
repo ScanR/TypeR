@@ -555,8 +555,9 @@ if [ "$EDITION" = uxp ]; then
     printf '  %s\n' "$MSG_UXP_DOWNLOAD"
     RELEASE="${TYPER_RELEASE_URL:-https://github.com/ScanR/TypeR/releases/latest/download}"
     curl -fL --retry 2 --progress-bar -o "$WORK/TypeR-UXP.ccx" "$RELEASE/TypeR-UXP.ccx"
-    # Checked against the release's checksum (older releases have none)
-    if curl -fsSL --retry 2 -o "$WORK/TypeR-UXP.ccx.sha256" "$RELEASE/TypeR-UXP.ccx.sha256"; then
+    # Checked against the release's checksum (older releases have none: curl can
+    # report success without writing anything, so the file is checked too)
+    if curl -fsSL --retry 2 -o "$WORK/TypeR-UXP.ccx.sha256" "$RELEASE/TypeR-UXP.ccx.sha256" && [ -s "$WORK/TypeR-UXP.ccx.sha256" ]; then
       if ! (cd "$WORK" && shasum -a 256 -c TypeR-UXP.ccx.sha256 >/dev/null 2>&1); then
         printf '\n  %s%s%s\n' "$RED" "$MSG_UXP_DAMAGED" "$RESET" >&2
         exit 1

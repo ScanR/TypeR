@@ -18,7 +18,7 @@ import { collectDescendantIds, getAutomaticTagStyles } from "./folderUtils";
 import { perfMeasure } from "./perfDebug";
 import { useKeyboardAccessPrompt } from "./keyboardAccess";
 import { useUxpPlatformPackage } from "./uxpPlatformPackage";
-import { useStudioScript } from "./studioScript";
+import { useStudioScript, useStudioPage } from "./studioScript";
 import { useAutoCollapseGuard } from "./autoCollapse";
 import { TAB_FIELDS, createTab, migrateTabStorage, moveTab } from "./tabStorage";
 import { applyAutoTabNames, getNextDefaultTabName } from "./tabNames";
@@ -404,6 +404,7 @@ const baseReducer = (state, action) => {
   let thenScroll = false;
   let thenSelectStyle = false;
   let forceStylePrefixRefresh = false;
+  let changedUsedLineIndices = null;
   const newState = Object.assign({}, state);
   switch (action.type) {
     case "showFirstRunWalkthrough": {
@@ -498,14 +499,6 @@ const baseReducer = (state, action) => {
 
     case "setText": {
       newState.text = normalizeLineBreaks(action.text ?? "");
-      // A script with page markers but no linked pages: point to the page sync
-      if (
-        !state.seenFeatureTips?.pageSync &&
-        !newState.images.length &&
-        String(action.text || "").split(/\r?\n/).some((line) => parsePageMarker(line))
-      ) {
-        Object.assign(newState, showFeatureTip(newState, "pageSync"));
-      }
       break;
     }
 
@@ -521,6 +514,8 @@ const baseReducer = (state, action) => {
     case "setCurrentLineIndex": {
       newState.currentLineIndex = action.index;
       thenSelectStyle = true;
+      // A line reached without a click on it (TypeR Studio's page in front) is shown
+      if (action.scroll) thenScroll = true;
       break;
     }
 
@@ -550,6 +545,7 @@ const baseReducer = (state, action) => {
               styleId: state.currentStyleId,
             },
           };
+          changedUsedLineIndices = [state.currentLineIndex];
         }
       }
       // A paste at a linked page boundary keeps the line but still reveals it.
@@ -568,6 +564,7 @@ const baseReducer = (state, action) => {
 
     case "commitLineBatch": {
       const usedLineStyles = { ...(state.usedLineStyles || {}) };
+      const touched = [];
       for (const entry of action.entries || []) {
         const batchLine = state.lines[entry.lineIndex];
         if (!batchLine || batchLine.ignore || !entry.styleId) continue;
@@ -575,8 +572,10 @@ const baseReducer = (state, action) => {
           rawText: batchLine.rawText,
           styleId: entry.styleId,
         };
+        touched.push(entry.lineIndex);
       }
       newState.usedLineStyles = usedLineStyles;
+      changedUsedLineIndices = touched;
       if (
         typeof action.nextLineIndex === "number" &&
         state.lines[action.nextLineIndex] &&
@@ -1170,7 +1169,9 @@ const baseReducer = (state, action) => {
     }
 
     case "showFeatureTip": {
-      Object.assign(newState, showFeatureTip(newState, action.id));
+      const tipPatch = showFeatureTip(newState, action.id);
+      if (!tipPatch || !Object.keys(tipPatch).length) return state;
+      Object.assign(newState, tipPatch);
       break;
     }
 
@@ -1484,14 +1485,24 @@ const baseReducer = (state, action) => {
     }
 
     case "deleteTab": {
-      if (state.tabs.length <= 1) break;
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) break;
       const tabs = state.tabs.filter((tab) => tab.id !== action.id);
+      // The last tab closed leaves an empty one: there is always a script to write in
+      if (!tabs.length) tabs.push({ ...createTab(getNextDefaultTabName([], locale.tabDefaultName || "Tab")), autoName: true });
       newState.tabs = tabs;
       if (state.currentTabId === action.id) {
         loadTabIntoState(newState, tabs[Math.min(index, tabs.length - 1)]);
       }
+      break;
+    }
+
+    // Close Other Tabs keeps `keepId`; Close All Tabs leaves one empty tab
+    case "closeTabs": {
+      const kept = state.tabs.filter((tab) => tab.id === action.keepId);
+      const tabs = kept.length ? kept : [{ ...createTab(getNextDefaultTabName([], locale.tabDefaultName || "Tab")), autoName: true }];
+      newState.tabs = tabs;
+      if (tabs[0].id !== state.currentTabId) loadTabIntoState(newState, tabs[0]);
       break;
     }
   }
@@ -1542,10 +1553,13 @@ const baseReducer = (state, action) => {
     stylePrefixContextChanged = false;
   }
 
-  const needsLineProcessing = needsStyleProcessing || textChanged ||
+  const fullLineProcessing = needsStyleProcessing || textChanged ||
     ignoreLinePrefixesChanged || ignoreTagsChanged || currentFolderTagPriorityChanged ||
-    imagesChanged || stylePrefixContextChanged || usedLineStylesChanged ||
+    imagesChanged || stylePrefixContextChanged ||
     resetLineCounterOnPageChanged || forceStylePrefixRefresh;
+  const incrementalUsedStyleUpdate = !fullLineProcessing && usedLineStylesChanged &&
+    Array.isArray(changedUsedLineIndices) && Array.isArray(state.lines) && state.lines.length > 0;
+  const needsLineProcessing = fullLineProcessing || usedLineStylesChanged;
 
   // Phase 1: Style/folder validation and sorting (only when styles or folders changed)
   if (needsStyleProcessing) {
@@ -1605,8 +1619,50 @@ const baseReducer = (state, action) => {
     newState.styles = sortedStyles;
   }
 
-  // Phase 2: Prefix building + line parsing (only when relevant fields changed)
-  if (needsLineProcessing) {
+  // Phase 2: Prefix building + line parsing (only when relevant fields changed).
+  // Fast O(1) path when a paste only recorded usedLineStyles on 1–3 lines:
+  // update those lines + any following "//" continuation lines without
+  // re-splitting and re-parsing the entire script.
+  if (incrementalUsedStyleUpdate) {
+    const usedLineStyles = newState.usedLineStyles || {};
+    const prevLines = state.lines;
+    const findStyleById = (styleId) => {
+      if (!styleId) return null;
+      const styles = newState.styles;
+      for (let i = 0; i < styles.length; i++) {
+        if (styles[i].id === styleId) return styles[i];
+      }
+      return null;
+    };
+    let nextLines = null;
+    for (let t = 0; t < changedUsedLineIndices.length; t++) {
+      const idx = changedUsedLineIndices[t];
+      const base = (nextLines || prevLines)[idx];
+      if (!base) continue;
+      const entry = usedLineStyles[idx];
+      const nextUsed = entry && entry.rawText === base.rawText ? findStyleById(entry.styleId) : null;
+      if (base.usedStyle !== nextUsed) {
+        if (!nextLines) nextLines = prevLines.slice();
+        nextLines[idx] = { ...base, usedStyle: nextUsed };
+      }
+      // Propagate previousStyle to any immediately following "//" continuation lines
+      let prevStyle = (nextLines || prevLines)[idx].usedStyle || (nextLines || prevLines)[idx].style;
+      for (let k = idx + 1; k < prevLines.length; k++) {
+        const cur = (nextLines || prevLines)[k];
+        if (cur.ignore) continue;
+        if (cur.rawText.startsWith("//")) {
+          if (cur.style !== prevStyle) {
+            if (!nextLines) nextLines = prevLines.slice();
+            nextLines[k] = { ...cur, style: prevStyle };
+          }
+          if (cur.usedStyle || prevStyle) prevStyle = cur.usedStyle || prevStyle;
+          continue;
+        }
+        break;
+      }
+    }
+    if (nextLines) newState.lines = nextLines;
+  } else if (needsLineProcessing) {
     const stylePrefixes = [];
     const automaticTagStyles = getAutomaticTagStyles(
       newState.styles,
@@ -1633,15 +1689,24 @@ const baseReducer = (state, action) => {
     const rawLines = newState.text ? newState.text.split("\n") : [];
     let lastTextLine = null;
     let previousStyle = null;
+    let hasPageMarker = false;
+    const hasImages = newState.images.length > 0;
+    const ignoreLinePrefixes = newState.ignoreLinePrefixes || [];
     const usedLineStyles = newState.usedLineStyles || {};
-    const stylesById = new Map(newState.styles.map((style) => [style.id, style]));
-    const getUsedStyle = (rawIndex, rawText) => {
-      const usedLineStyle = usedLineStyles[rawIndex];
-      if (!usedLineStyle || usedLineStyle.rawText !== rawText) return null;
-      return stylesById.get(usedLineStyle.styleId) || null;
-    };
-    const nextLines = rawLines.map((rawText, rawIndex) => {
-      const ignorePrefix = newState.ignoreLinePrefixes.find((pr) => rawText.startsWith(pr)) || "";
+    const stylesById = new Map();
+    for (let i = 0; i < newState.styles.length; i++) {
+      stylesById.set(newState.styles[i].id, newState.styles[i]);
+    }
+    const nextLines = new Array(rawLines.length);
+    for (let rawIndex = 0; rawIndex < rawLines.length; rawIndex++) {
+      const rawText = rawLines[rawIndex];
+      let ignorePrefix = "";
+      for (let p = 0; p < ignoreLinePrefixes.length; p++) {
+        if (rawText.startsWith(ignoreLinePrefixes[p])) {
+          ignorePrefix = ignoreLinePrefixes[p];
+          break;
+        }
+      }
       const hasStylePrefix = findPrefixMatch(stylePrefixIndex, rawText);
 
       let stylePrefix = "";
@@ -1654,17 +1719,21 @@ const baseReducer = (state, action) => {
         stylePrefix = hasStylePrefix.prefix;
         style = hasStylePrefix.style;
       }
-      const usedStyle = getUsedStyle(rawIndex, rawText);
+      const usedEntry = usedLineStyles[rawIndex];
+      const usedStyle = usedEntry && usedEntry.rawText === rawText ? (stylesById.get(usedEntry.styleId) || null) : null;
 
-      let text = rawText.replace(ignorePrefix, "").replace(stylePrefix, "");
+      let text = rawText;
+      if (ignorePrefix) text = text.replace(ignorePrefix, "");
+      if (stylePrefix) text = text.replace(stylePrefix, "");
       if (ignoreTagsRegex) {
         ignoreTagsRegex.lastIndex = 0;
         text = text.replace(ignoreTagsRegex, "");
       }
       text = text.trim();
       const isPage = parsePageMarker(rawText);
+      if (isPage) hasPageMarker = true;
       const ignore = !!ignorePrefix || !text || isPage;
-      if (isPage && newState.images.length && lastTextLine) lastTextLine.last = true;
+      if (isPage && hasImages && lastTextLine) lastTextLine.last = true;
       const lineNumberState = getNextLineNumberState({
         linesCounter,
         isPage,
@@ -1673,19 +1742,19 @@ const baseReducer = (state, action) => {
       });
       linesCounter = lineNumberState.linesCounter;
       const index = lineNumberState.index;
-      const line = { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, index, text };
+      const line = { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, isPage, index, text };
       if (!line.ignore) lastTextLine = line;
       if (!line.ignore && (line.usedStyle || line.style)) {
         previousStyle = line.usedStyle || line.style;
       }
-      return line;
-    });
-    // Reuse previous line objects when nothing changed so memoized line
-    // components skip re-rendering (e.g. selecting a style rebuilds lines
-    // but most of them are identical)
+      nextLines[rawIndex] = line;
+    }
+    // Reuse previous line objects in place when nothing changed so memoized
+    // line components skip re-rendering without allocating a second array.
     const prevLines = state.lines || [];
-    newState.lines = nextLines.map((line) => {
-      const prev = prevLines[line.rawIndex];
+    for (let i = 0; i < nextLines.length; i++) {
+      const line = nextLines[i];
+      const prev = prevLines[i];
       if (
         prev &&
         prev.rawIndex === line.rawIndex &&
@@ -1695,14 +1764,19 @@ const baseReducer = (state, action) => {
         prev.style === line.style &&
         prev.usedStyle === line.usedStyle &&
         prev.ignore === line.ignore &&
+        prev.isPage === line.isPage &&
         prev.index === line.index &&
         prev.text === line.text &&
         prev.last === line.last
       ) {
-        return prev;
+        nextLines[i] = prev;
       }
-      return line;
-    });
+    }
+    newState.lines = nextLines;
+    // A script with page markers but no linked pages: point to the page sync
+    if (action.type === "setText" && !state.seenFeatureTips?.pageSync && !hasImages && hasPageMarker) {
+      Object.assign(newState, showFeatureTip(newState, "pageSync"));
+    }
   }
 
   // Phase 3: Update currentLine (when lines or line index changed)
@@ -1725,7 +1799,15 @@ const baseReducer = (state, action) => {
       newState.currentLine = newState.lines[newIndex] || null;
       newState.currentLineIndex = newIndex;
     }
-    if (thenSelectStyle) {
+    // The tag of the line in use, written or changed where it is (in the script,
+    // without leaving the line): its style is chosen at once, as reaching the
+    // line would. A style picked by hand stays while the tag stays the same.
+    const tagStyleOf = (line) => (line && line.style ? line.style.id : null);
+    const tagEdited = !thenSelectStyle && !lineIndexChanged && !styleIdChanged &&
+      !!state.currentLine && !!newState.currentLine &&
+      state.currentLine.rawIndex === newState.currentLine.rawIndex &&
+      tagStyleOf(state.currentLine) !== tagStyleOf(newState.currentLine);
+    if (thenSelectStyle || tagEdited) {
       // Only explicit prefix styles (and // continuations) drive the style
       // picker on line change; recorded usedStyle must not override the
       // user's manual selection when advancing in multi-bubble mode (#205)
@@ -1802,8 +1884,15 @@ const baseReducer = (state, action) => {
     }
   }
 
-  // Phase 5.6: Tabs the user never renamed follow their script and pages
-  if (newState.tabs && newState.tabs !== state.tabs) {
+  // Phase 5.6: Tabs the user never renamed follow their script and pages.
+  // Skip scanning every line of every tab when only cursor/usedStyle changed.
+  const tabNameInputsChanged = !state.initiated || textChanged || imagesChanged || stylesChanged ||
+    ignoreLinePrefixesChanged ||
+    (newState.tabs && state.tabs && newState.tabs.length !== state.tabs.length) ||
+    action.type === "addTab" || action.type === "closeTab" || action.type === "closeOtherTabs" ||
+    action.type === "closeAllTabs" || action.type === "renameTab" || action.type === "resetTabName" ||
+    action.type === "reorderTabs" || action.type === "switchTab" || action.type === "importState";
+  if (newState.tabs && newState.tabs !== state.tabs && tabNameInputsChanged) {
     newState.tabs = applyAutoTabNames(newState.tabs, getTabNameOptions(newState));
   }
 
@@ -1827,7 +1916,10 @@ const baseReducer = (state, action) => {
       if (
         newState[field] !== state[field] &&
         (field === "text" || field === "currentLineIndex" || field === "currentStyleId" || field === "textScale" ||
-          field === "styles" || field === "usedLineStyles" || field === "storedSelections" || field === "tabs")
+          field === "styles" || field === "usedLineStyles" || field === "storedSelections" || field === "tabs" ||
+          field === "textShapeRUsageCount" || field === "seenFeatureTips" || field === "autoCenterMode" ||
+          field === "multiBubbleMode" || field === "pasteOnClick" || field === "smartPasteAutoClean" ||
+          field === "inlineTextShapeR" || field === "textShapeRBubbleAware")
       ) {
         shouldDebounceStorage = true;
       }
@@ -1874,10 +1966,12 @@ const useContext = (selector = selectWholeState) => {
   if (!store) throw new Error("TypeR context is unavailable");
   const selectorRef = React.useRef(selector);
   selectorRef.current = selector;
-  const selectedRef = React.useRef(selector(store.getState()));
+  const selectedRef = React.useRef(null);
+  const initializedRef = React.useRef(false);
   const renderedSelection = selector(store.getState());
-  if (!shallowEqual(selectedRef.current, renderedSelection)) {
+  if (!initializedRef.current || !shallowEqual(selectedRef.current, renderedSelection)) {
     selectedRef.current = renderedSelection;
+    initializedRef.current = true;
   }
   const [, forceRender] = React.useReducer((count) => count + 1, 0);
 
@@ -2023,6 +2117,8 @@ const ContextProvider = React.memo(function ContextProvider(props) {
   useUxpPlatformPackage();
   // A script sent by TypeR Studio with the pages it opens here
   useStudioScript(dispatch, () => stateRef.current);
+  // In TypeR Studio, the script follows the page in front
+  useStudioPage(dispatch, () => stateRef.current);
   // Photoshop's "Auto-Collapse Iconic Panels" closes a panel in an icon dock at every click on the document
   useAutoCollapseGuard(dispatch);
   useKeyboardAccessPrompt(state.modalType);

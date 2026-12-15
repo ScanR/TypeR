@@ -31,7 +31,8 @@ $UxpPlugins = Join-Path $UxpRoot "Plugins\External"
 
 $LocaleFolders = @{
     ar = "ar_AE"; de = "de_DE"; es = "es_SP"; fr = "fr_FR"; pt = "pt_BR"
-    ru = "ru_RU"; tr = "tr_TR"; uk = "uk_UA"; vi = "vi_VN"
+    ru = "ru_RU"; tr = "tr_TR"; uk = "uk_UA"; vi = "vi_VN"; it = "it_IT"
+    id = "id_ID"; ja = "ja_JP"; ko = "ko_KR"; nl = "nl_NL"; pl = "pl_PL"; th = "th_TH"; zh = "zh_CN"
 }
 $Language = $Host.CurrentCulture.TwoLetterISOLanguageName.ToLowerInvariant()
 $LocaleFolder = $LocaleFolders[$Language]

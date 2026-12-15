@@ -68,5 +68,30 @@ try {
   assert.strictEqual(JSON.parse(fs.readFileSync(file)).text, 'third');
   assert.strictEqual(getStorageIssues().find(i => i.path === file).code, 'EPERM');
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['storage', 'storage.bak']);
+  // Reported: "could not safely read or save your data" (ENOENT) on every
+  // save, which also blocked the import of styles. Node did not find a folder
+  // the CEP file API writes to: the save goes through that API instead.
+  const store = new Map();
+  const cepApi = {
+    ERR_NOT_FOUND: 3,
+    readFile: p => store.has(p) ? { err: 0, data: store.get(p) } : { err: 3 },
+    writeFile: (p, data) => { store.set(p, data); return { err: 0 }; },
+  };
+  const missing = () => Object.assign(new Error('no such file or directory'), { code: 'ENOENT' });
+  const lostFs = Object.create(fs);
+  for (const name of ['openSync', 'readFileSync', 'writeFileSync', 'renameSync', 'chmodSync', 'unlinkSync']) lostFs[name] = () => { throw missing(); };
+  const lost = path.join(dir, 'not-there', 'storage');
+  assert.strictEqual(writeJsonStorage(lost, { text: 'saved' }, cepApi, lostFs), true);
+  assert.strictEqual(JSON.parse(store.get(lost)).text, 'saved');
+  assert.strictEqual(readJsonStorage(lost, cepApi, lostFs).data.text, 'saved');
+  assert(!getStorageIssues().some(i => i.path === lost));
+  // The backup an import takes first goes the same way
+  assert.strictEqual(writeJsonStorage(lost + '.before-import', { text: 'saved' }, cepApi, lostFs), true);
+  assert.strictEqual(JSON.parse(store.get(lost + '.before-import')).text, 'saved');
+  // When neither can write, the error Node gave is the one reported
+  cepApi.writeFile = () => ({ err: 5 });
+  assert.strictEqual(writeJsonStorage(lost, { text: 'refused' }, cepApi, lostFs), false);
+  assert.strictEqual(JSON.parse(store.get(lost)).text, 'saved');
+  assert.strictEqual(getStorageIssues().find(i => i.path === lost).code, 'ENOENT');
 } finally { fs.rmSync(dir, { recursive: true, force: true }); console.error = realConsoleError; }
-console.log('Storage safety tests passed (corruption, recovery, disk failures, atomic replacement, in-place fallback)');
+console.log('Storage safety tests passed (corruption, recovery, disk failures, atomic replacement, in-place fallback, CEP API fallback)');

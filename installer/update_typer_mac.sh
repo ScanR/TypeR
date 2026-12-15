@@ -21,6 +21,14 @@ case "$LANGUAGE_CODE" in
   tr) LOCALE_FOLDER="tr_TR" ;;
   uk) LOCALE_FOLDER="uk_UA" ;;
   vi) LOCALE_FOLDER="vi_VN" ;;
+  it) LOCALE_FOLDER="it_IT" ;;
+  id) LOCALE_FOLDER="id_ID" ;;
+  ja) LOCALE_FOLDER="ja_JP" ;;
+  ko) LOCALE_FOLDER="ko_KR" ;;
+  nl) LOCALE_FOLDER="nl_NL" ;;
+  pl) LOCALE_FOLDER="pl_PL" ;;
+  th) LOCALE_FOLDER="th_TH" ;;
+  zh) LOCALE_FOLDER="zh_CN" ;;
   *) LOCALE_FOLDER="" ;;
 esac
 

@@ -9,6 +9,8 @@ import { resolveStylePointText } from "./textLayerPayload";
 import { planAlignment } from "./oneClick/alignPlan";
 import { keepPastedTexts } from "./oneClick/pasteTargets";
 import { noteTourEvent } from "./tourEvents";
+import { queryPanel, panelElementById } from "./panelParts";
+import { buildWatcherCommand } from "./foregroundWatcherCommand";
 import { findNewerReleases, pickUpdateDownloadUrl } from "./updateLogic";
 import { installUpdateInPlace, uint8ToBase64 } from "./updateInstaller";
 import { UPDATE_TEST_CONFIG_FILE, parseUpdateTestConfig } from "./updateTestMode";
@@ -534,24 +536,49 @@ const findUnescapedToken = (text, token, start) => {
   return index;
 };
 
+const MARKDOWN_MARKER_BY_TOKEN = {
+  "***": MARKDOWN_MARKERS[0],
+  "___": MARKDOWN_MARKERS[1],
+  "**": MARKDOWN_MARKERS[2],
+  "__": MARKDOWN_MARKERS[3],
+  "*": MARKDOWN_MARKERS[4],
+  "_": MARKDOWN_MARKERS[5],
+};
+const MARKDOWN_TOKEN_RE = /\*{1,3}|_{1,3}/g;
+
 const findNextMarker = (text, start) => {
-  let best = null;
-  for (const marker of MARKDOWN_MARKERS) {
-    const index = findUnescapedToken(text, marker.token, start);
-    if (index === -1) continue;
-    if (!best || index < best.index || (index === best.index && marker.token.length > best.marker.token.length)) {
-      best = { index, marker };
+  MARKDOWN_TOKEN_RE.lastIndex = start;
+  let match;
+  while ((match = MARKDOWN_TOKEN_RE.exec(text)) !== null) {
+    const index = match.index;
+    if (isEscapedMarkdown(text, index)) {
+      MARKDOWN_TOKEN_RE.lastIndex = index + 1;
+      continue;
     }
+    return { index, marker: MARKDOWN_MARKER_BY_TOKEN[match[0]] };
   }
-  return best;
+  return null;
 };
 
 const unescapeMarkdownText = (text) => {
+  if (text.indexOf("\\") === -1) return text;
   return text.replace(/\\\\/g, "\\").replace(/\\\*/g, "*").replace(/\\_/g, "_");
 };
 
 const parseMarkdownRuns = (input) => {
   const text = typeof input === "string" ? input : "";
+  if (!text) {
+    return { text: "", runs: [], hasFormatting: false, overlaySegments: [] };
+  }
+  // Fast path: plain text without any markdown or escape characters
+  if (text.indexOf("*") === -1 && text.indexOf("_") === -1 && text.indexOf("\\") === -1) {
+    return {
+      text,
+      runs: [{ text, bold: false, italic: false }],
+      hasFormatting: false,
+      overlaySegments: [{ text, bold: false, italic: false, hidden: false, marker: undefined }],
+    };
+  }
   const runs = [];
   const overlaySegments = [];
 
@@ -585,6 +612,10 @@ const parseMarkdownRuns = (input) => {
 
   const pushOverlayText = (segment, style) => {
     if (!segment) return;
+    if (segment.indexOf("\\") === -1) {
+      pushOverlaySegment(segment, style, false);
+      return;
+    }
     let buffer = "";
     for (let i = 0; i < segment.length; i++) {
       const char = segment[i];
@@ -833,12 +864,14 @@ const undoLastTextChange = (callback = () => {}) => {
 
 // Text of the active layer with its rendered line breaks: box text wraps
 // automatically and those wraps are invisible in textKey, so the host reads
-// them off a throwaway point-text copy of the layer
+// them off a throwaway point-text copy of the layer. Photoshop reports that
+// copy, and the bubble scans of the readings below, like selections of the
+// user's: paste on click leaves them alone (touchesSelection).
 const getActiveLayerRenderedText = (callback = () => {}) => {
   csInterface.evalScript("getRenderedTextLines()", trackHostAction((result) => {
     const data = safeJsonParse(result);
     callback(typeof data.text === "string" && data.text ? data.text : null);
-  }));
+  }, 15000, true));
 };
 
 // Rendered text of every visible text layer in the document, for the "learn
@@ -849,7 +882,7 @@ const getAllLayersRenderedTexts = (scanBubbles, callback = () => {}) => {
     const data = safeJsonParse(result);
     const entries = Array.isArray(data.entries) ? data.entries : [];
     callback(entries.filter((entry) => entry && typeof entry.text === "string" && entry.text));
-  }));
+  }, 2 * 60 * 1000, true));
 };
 
 // A training scan can take longer than a normal layer action on a large PSD.
@@ -857,7 +890,7 @@ const scanTextShapeRTraining = (path, callback = () => {}) => {
   csInterface.evalScript(`scanTextShapeRTraining(${JSON.stringify(path || "")})`, trackHostAction((result) => {
     const data = safeJsonParse(result, { error: "scanFailed" });
     callback(data && (data.error || Array.isArray(data.entries)) ? data : { error: "scanFailed" });
-  }, 10 * 60 * 1000));
+  }, 10 * 60 * 1000, true));
 };
 
 // onModeReset: the host found the selection tool on "Add to selection" (or
@@ -1055,6 +1088,8 @@ const foregroundWatcher = {
   restartTimer: null,
   child: null,
   stopped: false,
+  // A machine that refused the script file (execution policy): encoded command
+  fileRefused: false,
 };
 
 // The watcher is a real OS process, and CEP does not clean it up for us: the
@@ -1152,10 +1187,16 @@ const startForegroundWatcher = () => {
   const nodeRequire = (window.cep_node && window.cep_node.require) || (typeof window.require === "function" ? window.require : null);
   if (!nodeRequire) return;
   let spawn;
+  let node = null;
   try {
     spawn = nodeRequire("child_process").spawn;
   } catch (e) {
     return;
+  }
+  try {
+    node = { fs: nodeRequire("fs"), path: nodeRequire("path") };
+  } catch (e) {
+    // No file access: the watcher starts from the encoded command
   }
   // The loop ticks at 50ms for the mouse buttons, but the expensive part
   // (Get-Process) now only runs when the foreground window actually changes,
@@ -1192,11 +1233,13 @@ const startForegroundWatcher = () => {
   ].join(" ");
   foregroundWatcher.started = true;
   try {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", toBase64Utf16le(psScript)], {
+    const launch = buildWatcherCommand({ node, folder: path, script: psScript, encode: toBase64Utf16le, allowFile: !foregroundWatcher.fileRefused });
+    const child = spawn(launch.command, launch.args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
     foregroundWatcher.child = child;
+    let answered = false;
     // Button presses are one-shot events, so a chunk split mid-line can no
     // longer be dropped the way a repeated status line could be: buffer the
     // tail until its newline arrives.
@@ -1206,9 +1249,13 @@ const startForegroundWatcher = () => {
       if (pending.length > 8192) pending = pending.slice(-8192);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop();
+      if (lines.length) answered = true;
       lines.forEach(handleWatcherLine);
     });
     const scheduleRestart = () => {
+      // The script file ended without a line: refused, so the next start
+      // does without it
+      if (launch.usesFile && !answered) foregroundWatcher.fileRefused = true;
       if (foregroundWatcher.stopped) return;
       foregroundWatcher.child = null;
       foregroundWatcher.started = false;
@@ -1252,8 +1299,8 @@ const resizeTextArea = (defer = false) => {
     });
     return;
   }
-  const textArea = document.querySelector(".text-area");
-  const textLines = document.querySelector(".text-lines");
+  const textArea = queryPanel(".text-area");
+  const textLines = queryPanel(".text-lines");
   // Without a WebView, the textarea covers the visible sheet only while editing (textBlock.jsx)
   if (textArea && textLines && !textArea.classList.contains("m-inpanel-editing")) {
     // A hidden panel measures 0: applying it would collapse the textarea and
@@ -1287,7 +1334,7 @@ const scrollToLine = (lineIndex, delay = 100) => {
   const target = Math.max(0, current - SCROLL_CONTEXT_LINES);
   const scroll = () => {
     if (cancelled) return false;
-    const textLines = document.querySelector(".text-lines");
+    const textLines = queryPanel(".text-lines");
     const sheet = textLines && textLines.parentElement;
     if (!sheet) return false;
     let top = scriptRowTop(textLines, target);
@@ -1309,7 +1356,7 @@ const scrollToLine = (lineIndex, delay = 100) => {
 
 const scrollToStyle = (styleId, delay = 100) => {
   setTimeout(() => {
-    const style = document.getElementById(styleId);
+    const style = panelElementById(styleId);
     if (style) style.scrollIntoView();
   }, delay);
 };

@@ -6,6 +6,7 @@ import englishPatterns from "./oneClick/hyphen/enUsPatterns.js";
 import esPatterns from "./oneClick/hyphen/esPatterns.js";
 import frPatterns from "./oneClick/hyphen/frPatterns.js";
 import itPatterns from "./oneClick/hyphen/itPatterns.js";
+import plPatterns from "./oneClick/hyphen/plPatterns.js";
 import ptPatterns from "./oneClick/hyphen/ptPatterns.js";
 import ruPatterns from "./oneClick/hyphen/ruPatterns.js";
 import trPatterns from "./oneClick/hyphen/trPatterns.js";
@@ -17,6 +18,7 @@ export default {
   es: esPatterns,
   fr: frPatterns,
   it: itPatterns,
+  pl: plPatterns,
   pt: ptPatterns,
   ru: ruPatterns,
   tr: trPatterns,

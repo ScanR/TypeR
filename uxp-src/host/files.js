@@ -124,10 +124,16 @@ async function exists(path) {
   }
 }
 
+const ensuredFolders = new Set();
+
 async function ensureFolder(path) {
+  if (ensuredFolders.has(path)) return true;
   try {
     const entry = await entryForPath(path);
-    if (entry.isFolder) return entry;
+    if (entry.isFolder) {
+      ensuredFolders.add(path);
+      return entry;
+    }
   } catch (error) {}
   const parent = dirname(path);
   if (parent && parent !== path) await ensureFolder(parent);
@@ -136,7 +142,9 @@ async function ensureFolder(path) {
   } catch (error) {
     if (!(await exists(path))) throw error;
   }
-  return entryForPath(path);
+  const entry = await entryForPath(path);
+  ensuredFolders.add(path);
+  return entry;
 }
 
 async function readText(path) {
@@ -149,8 +157,15 @@ async function readBinary(path) {
 }
 
 async function writeText(path, text) {
-  await ensureFolder(dirname(path));
-  await fs.writeFile(toUrl(path), String(text), { encoding: "utf-8" });
+  const dir = dirname(path);
+  await ensureFolder(dir);
+  try {
+    await fs.writeFile(toUrl(path), String(text), { encoding: "utf-8" });
+  } catch (error) {
+    ensuredFolders.delete(dir);
+    await ensureFolder(dir);
+    await fs.writeFile(toUrl(path), String(text), { encoding: "utf-8" });
+  }
 }
 
 async function writeBinary(path, bytes) {
@@ -166,10 +181,17 @@ async function writeBinary(path, bytes) {
 // once it has. A crash in between leaves it as "<name>.old-*", which
 // recoverInterruptedWrites() restores at the next start.
 async function writeTextAtomic(path, text) {
-  await ensureFolder(dirname(path));
+  const dir = dirname(path);
+  await ensureFolder(dir);
   const suffix = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const temporary = path + ".tmp-" + suffix;
-  await fs.writeFile(toUrl(temporary), String(text), { encoding: "utf-8" });
+  try {
+    await fs.writeFile(toUrl(temporary), String(text), { encoding: "utf-8" });
+  } catch (writeError) {
+    ensuredFolders.delete(dir);
+    await ensureFolder(dir);
+    await fs.writeFile(toUrl(temporary), String(text), { encoding: "utf-8" });
+  }
   let previous = null;
   try {
     if (isWindows() && (await exists(path))) {

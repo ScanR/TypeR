@@ -51,7 +51,7 @@ import { FOOTER_MODE_ICONS, footerModeLabel } from "../footer/footer";
 import { otherAppAvailable } from "../../openInStudio";
 
 // Every language the smart paste hyphenates in, by its name in the interface
-const HYPHENATION_LANGUAGE_NAMES = { de: "German", en: "English", es: "Spanish", fr: "French", it: "Italian", pt: "Portuguese", ru: "Russian", tr: "Turkish", uk: "Ukrainian" };
+const HYPHENATION_LANGUAGE_NAMES = { de: "German", en: "English", es: "Spanish", fr: "French", it: "Italian", pl: "Polish", pt: "Portuguese", ru: "Russian", tr: "Turkish", uk: "Ukrainian" };
 const hyphenationLanguageOptions = () => HYPHENATION_LANGUAGES
   .map((code) => ({ code, name: locale["settingsHyphenation" + code.charAt(0).toUpperCase() + code.slice(1)] || HYPHENATION_LANGUAGE_NAMES[code] }))
   .sort((a, b) => a.name.localeCompare(b.name));
@@ -1571,7 +1571,7 @@ const SettingsModal = React.memo(function SettingsModal() {
                         />
                       </div>
                       <div className="field-descr">
-                        {locale.settingsSmartPasteMinScaleHelp || "To fit a small bubble, the text may shrink down to this share of the style size (50-100)."}
+                        {locale.settingsSmartPasteMinScaleHelp || "To fit a small bubble, the text may shrink down to this share of the style size (50-100). Magic Wand bubbles only: a selection drawn by hand keeps the style size."}
                       </div>
                     </div>
                     <div className="field">

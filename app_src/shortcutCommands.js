@@ -98,7 +98,10 @@ const withAutoCenter = (ctx, options = {}) => {
   };
 };
 
-const pasteInSelection = (ctx, preferredOrder = [], options = {}) => {
+const pasteInSelection = (givenCtx, preferredOrder = [], options = {}) => {
+  // The Paste button passes its component's slice of the state, without the
+  // script's lines: the batch payloads read the whole store
+  const ctx = { ...givenCtx, state: fullState(givenCtx)() };
   const storedSelections = ctx.state.storedSelections || [];
 
   if (ctx.state.multiBubbleMode && storedSelections.length > 0) {

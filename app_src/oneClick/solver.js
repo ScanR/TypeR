@@ -1116,5 +1116,7 @@ export const solverInternals = {
   centreInk: _jointCentreInk,
   inkBox: _jointInkBox,
   band: _jointBand,
+  block: _jointBlock277,
+  clearCaches: () => { _jointProfiles = {}; },
 };
 export { solve };

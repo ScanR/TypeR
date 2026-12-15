@@ -138,28 +138,44 @@ export function installFetchFallback() {
 // centres it the same way.
 export function installInputCentering() {
   const SKIPPED = /^(checkbox|radio|range|color|file|hidden|button|submit|reset|image)$/;
-  const fix = (input) => {
-    if (SKIPPED.test(input.type) || input.style.lineHeight) return;
-    const style = getComputedStyle(input);
-    const lineHeight = parseFloat(style.lineHeight);
-    const contentHeight = input.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-    if (lineHeight > 0 && contentHeight > 0 && lineHeight > contentHeight + 0.5) input.style.lineHeight = contentHeight + "px";
-  };
-  const scan = (node) => {
+  const collect = (node, list) => {
     if (node.nodeType !== 1) return;
-    if (node.tagName === "INPUT") fix(node);
-    else if (node.getElementsByTagName("input").length) Array.from(node.getElementsByTagName("input")).forEach(fix);
+    if (node.tagName === "INPUT") {
+      if (!SKIPPED.test(node.type) && !node.style.lineHeight) list.push(node);
+    } else {
+      const inputs = node.getElementsByTagName("input");
+      for (let i = 0; i < inputs.length; i++) {
+        const input = inputs[i];
+        if (!SKIPPED.test(input.type) && !input.style.lineHeight) list.push(input);
+      }
+    }
   };
   let pending = [];
   let scheduled = false;
-  // Checked after layout, once per frame
+  // Batch all layout reads before style writes so inserting many inputs (e.g.
+  // expanding a style folder) causes 1 layout pass instead of N interleaved thrashes.
   const flush = () => {
     scheduled = false;
     const nodes = pending;
     pending = [];
-    nodes.forEach((node) => {
-      if (node.isConnected) scan(node);
-    });
+    const inputs = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].isConnected) collect(nodes[i], inputs);
+    }
+    if (!inputs.length) return;
+    const writes = [];
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i];
+      const style = getComputedStyle(input);
+      const lineHeight = parseFloat(style.lineHeight);
+      const contentHeight = input.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      if (lineHeight > 0 && contentHeight > 0 && lineHeight > contentHeight + 0.5) {
+        writes.push([input, contentHeight + "px"]);
+      }
+    }
+    for (let i = 0; i < writes.length; i++) {
+      writes[i][0].style.lineHeight = writes[i][1];
+    }
   };
   new MutationObserver((records) => {
     records.forEach((record) => record.addedNodes.forEach((node) => pending.push(node)));

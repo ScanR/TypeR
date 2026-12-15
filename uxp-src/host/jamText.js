@@ -135,7 +135,8 @@ function restoreDesc(desc, typeUnit, hintUnit) {
     else if (key === "color" || key === "strokeColor") {
       const color = normalizeFloatColor(value);
       typed = Object.assign({ _obj: colorClass(color) }, restoreDesc(color, typeUnit));
-      if (typed._obj === undefined) delete typed._obj;
+      // A color of no known class is left out: the text keeps the one it has
+      if (typed._obj === undefined) typed = undefined;
     } else if (key === "textClickPoint") typed = Object.assign({ _obj: "point" }, restoreDesc(value, typeUnit, "percentUnit"));
     else if (key === "base") typed = Object.assign({ _obj: "point" }, restoreDesc(value, typeUnit));
     else if (key === "bounds") typed = Object.assign({ _obj: "rectangle" }, restoreDesc(value, typeUnit));

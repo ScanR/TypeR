@@ -175,4 +175,15 @@ const htmlNodeToMarkdown = (root) => {
     .replace(/\n{3,}/g, "\n\n");
 };
 
-export { formatMarkdownSelection, applyMarkdownStyle, htmlNodeToMarkdown };
+// True when the text converted from a clipboard's HTML holds the whole of
+// its plain text. Some pages (a document viewer that draws its text itself)
+// give an HTML copy that is only a part of what was copied: the formatted
+// paste must never cost a part of the script, so the plain text is pasted.
+const bareText = (text) => String(text || "").replace(/[\s\u00a0*_]+/g, "");
+const markdownKeepsPlainText = (markdown, plainText) => {
+  const plain = bareText(plainText);
+  if (!plain) return true;
+  return bareText(markdown).length >= plain.length * 0.98;
+};
+
+export { formatMarkdownSelection, applyMarkdownStyle, htmlNodeToMarkdown, markdownKeepsPlainText };

@@ -63,15 +63,22 @@ assert.deepStrictEqual(wider.heights, [17, 17, 17, 17], "a width change measures
 assert.strictEqual(mirror.writes, 4 + 2, "the same text is not written again, only the probe of each measure");
 assert.ok(!sameRowHeights(layout, wider));
 
-// Same width: only the edited line is read
+// Same width: editing to a new string reads only that line, and shifting
+// existing lines (e.g. pressing Enter) reuses cached heights with 0 reads
 mirror.clientWidth = 100;
 layout = measureRows(mirror, ["a", "", long, "b"], wider);
 mirror.reads = 0;
 mirror.writes = 0;
-const edited = measureRows(mirror, ["a", long, long, "b"], layout);
+const edited = measureRows(mirror, ["a", "y".repeat(15), long, "b"], layout);
 assert.deepStrictEqual(edited.heights, [17, 34, 34, 17]);
 assert.strictEqual(mirror.reads, 1);
 assert.strictEqual(mirror.writes, 1);
+mirror.reads = 0;
+mirror.writes = 0;
+const shifted = measureRows(mirror, ["", "a", "y".repeat(15), long, "b"], edited);
+assert.deepStrictEqual(shifted.heights, [17, 17, 34, 34, 17]);
+assert.strictEqual(mirror.reads, 0, "inserting a line must reuse cached heights of shifted lines");
+assert.strictEqual(mirror.writes, 0);
 
 // Lines added and removed
 const added = measureRows(mirror, ["a", long, long, "b", long], edited);

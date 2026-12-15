@@ -182,6 +182,21 @@ const linesInside = (session) => {
   assert.strictEqual(single.sessions[0].text.params.layerText.paragraphStyleRange[0].paragraphStyle.alignment, "center");
   linesInside(single.sessions[0]);
 
+  // Text type (issue #221, "the pasted text stays a paragraph"): the style
+  // the line is pasted with decides, else the "point text" setting
+  const typeOf = async (textType, pointText) => (await prepareSmartPaste({
+    trigger: { source: "wand", x: 600, y: 500 },
+    lines: [line("Bonjour", { ...style("regular", 24), ...(textType ? { textType } : {}) })],
+    roleStyles: {},
+    settings: { distribute: true, hyphenation: "off", minScale: 0.7, ...(pointText === undefined ? {} : { pointText }) },
+  }, adapterFor(ovalInput))).sessions[0].pointText;
+  assert.strictEqual(single.sessions[0].pointText, false, "paragraph text by default");
+  assert.strictEqual(await typeOf(null, true), true, "the setting");
+  assert.strictEqual(await typeOf("inherit", true), true, "a style that inherits has the setting");
+  assert.strictEqual(await typeOf("inherit", false), false);
+  assert.strictEqual(await typeOf("point", false), true, "a point text style, whatever the setting");
+  assert.strictEqual(await typeOf("paragraph", true), false, "a paragraph style, whatever the setting");
+
   // A double space typed in the script is a break like any other: the same
   // line count and size as with single spaces
   const doubled = ellipseNodes(600, 500, 95, 110);
@@ -201,6 +216,12 @@ const linesInside = (session) => {
   assert.ok(shrunk.sessions[0].text.size < 24 && shrunk.sessions[0].text.size >= 24 * 0.7 - 1e-6, "shrunk size " + shrunk.sessions[0].text.size);
   assert.strictEqual(shrunk.sessions[0].text.tier, "range");
   linesInside(shrunk.sessions[0]);
+  // The same outline drawn by hand (an Elliptical Marquee or a Lasso): the
+  // style size, whatever the minimum
+  const drawn = await prepareSmartPaste({
+    trigger: { source: "lasso" }, lines: [line("Attends-moi devant la porte du magasin.")], roleStyles: {}, settings: { hyphenation: "off", minScale: 0.7 },
+  }, adapterFor({ ...smallInput, source: "lasso", click: null }));
+  assert.ok(Math.abs(drawn.sessions[0].text.size - 24) < 1e-6, "a hand-drawn selection keeps the style size: " + drawn.sessions[0].text.size);
 
   // Too much text for a tiny bubble: it overflows the bubble at the smallest
   // size, on its centre, instead of leaving it to the classic paste
@@ -413,6 +434,11 @@ const linesInside = (session) => {
   assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "rectangle" }, squarePath), "rectangle");
   assert.strictEqual(bubblePlan.captureSource({ source: "manual" }, squarePath), "rectangle");
   assert.strictEqual(bubblePlan.captureSource({ source: "rectangle" }, squarePath), "rectangle");
+  // A manual Paste in an outline drawn by hand stays a lasso; the wand's own is a bubble
+  const roundPath = pathOf([small]);
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "lasso" }, roundPath), "lasso");
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual", lastSource: "wand" }, roundPath), "wand");
+  assert.strictEqual(bubblePlan.captureSource({ source: "manual" }, roundPath), "wand");
 
   // Double bubble: two lines, one per chamber, clicked chamber first
   const outline = peanut([400, 500], [640, 500], 160);
@@ -789,13 +815,14 @@ const linesInside = (session) => {
   assert.deepStrictEqual(breakPointsFor("en")("cafétérias"), [], "not English letters");
 
   // Every language TypeR has patterns for: chosen, or found in the script
-  assert.deepStrictEqual(HYPHENATION_LANGUAGES, ["de", "en", "es", "fr", "it", "pt", "ru", "tr", "uk"]);
-  assert.deepStrictEqual(SMART_PASTE_HYPHENATION_MODES, ["auto", "de", "en", "es", "fr", "it", "pt", "ru", "tr", "uk", "off"]);
+  assert.deepStrictEqual(HYPHENATION_LANGUAGES, ["de", "en", "es", "fr", "it", "pl", "pt", "ru", "tr", "uk"]);
+  assert.deepStrictEqual(SMART_PASTE_HYPHENATION_MODES, ["auto", "de", "en", "es", "fr", "it", "pl", "pt", "ru", "tr", "uk", "off"]);
   for (const language of HYPHENATION_LANGUAGES) assert.strictEqual(resolveHyphenationLanguage(language, "fr_FR", "Il y a quelqu’un."), language, `${language} chosen stays`);
   assert.strictEqual(resolveHyphenationLanguage("off", "tr_TR", "Merhaba"), "off");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Ben bu değil, sen ne için buradasın? Çok güzel."), "tr", "a Turkish script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Ich weiß nicht, was du hier machst. Danke."), "de", "a German script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Что это такое? Я не знаю."), "ru", "a Russian script");
+  assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Nie wiem, dlaczego on tutaj jest. Dziękuję bardzo!"), "pl", "a Polish script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "en_US", "Що це таке? Я не знаю, її немає."), "uk", "a Ukrainian script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "tr_TR", "OK"), "tr", "the interface settles a short script");
   assert.strictEqual(resolveHyphenationLanguage("auto", "vi_VN", "OK"), "en", "an interface without patterns: English");
@@ -813,6 +840,7 @@ const linesInside = (session) => {
   assert.deepStrictEqual(breakPointsFor("de")("Donaudampfschifffahrt"), [5, 10, 16]);
   assert.deepStrictEqual(breakPointsFor("ru")("достопримечательность"), [5, 8, 10, 12, 16]);
   assert.deepStrictEqual(breakPointsFor("uk")("відповідальність"), [3, 5, 8, 11]);
+  assert.deepStrictEqual(breakPointsFor("pl")("niebezpieczeństwo"), [3, 6, 9, 13], "nie-bez-pie-czeń-stwo");
   assert.ok(breakPointsFor("es")("desafortunadamente").length > 0);
   assert.ok(breakPointsFor("it")("sfortunatamente").length > 0);
   assert.ok(breakPointsFor("pt")("infelizmente").length > 0);

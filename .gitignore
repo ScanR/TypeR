@@ -8,6 +8,7 @@ CLAUDE.md
 node_modules
 app/
 storage/
+typer-foreground-watcher.ps1
 # UXP plugin build output (npm run build:uxp)
 uxp/
 uxp-addon/

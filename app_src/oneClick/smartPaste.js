@@ -1,7 +1,8 @@
 // Smart paste orchestration, shared by both hosts. It runs in the UXP host
 // and in the CEP panel; the host adapter only talks to Photoshop:
 //   adapter.capture(trigger) -> input (see bubblePlan.js) + { activeTextSize,
-//     activeTextUnit }
+//     activeTextUnit, vertical (new text is vertical there: TypeR Studio's
+//     Type tool) }
 //   adapter.measure(requests) -> replies (see measureSpec.js)
 //   adapter.resolveRunStyle(textStyle, run) -> textStyle (optional)
 //   adapter.useAtlas -> boolean
@@ -27,6 +28,8 @@ import { planBubbleText, planChamberText, NoPlacementError } from "./layout";
 import { breakPointsFor } from "./hyphenation";
 import { typeResolution } from "./textGraph";
 import { clearGeometryCaches } from "./geometry";
+import { solverInternals } from "./solver";
+import { resolveStylePointText } from "../textLayerPayload";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -131,6 +134,16 @@ export const styleForKind = (line, kind, roleStyles, source) => {
   return { style: line.style, role: null };
 };
 
+// A style taken from a vertical text is vertical (Photoshop keeps a text's
+// orientation with its layer), and sets its columns from the top unless it is
+// centred: Chinese and Japanese pages align their columns on the top
+export const isVerticalStyle = (style) => !!(style && style.textProps && style.textProps.layerText && style.textProps.layerText.orientation === "vertical");
+export const columnAnchor = (style) => {
+  const ranges = style && style.textProps && style.textProps.layerText && style.textProps.layerText.paragraphStyleRange;
+  const paragraph = ranges && ranges[0] && ranges[0].paragraphStyle;
+  return paragraph && paragraph.alignment === "center" ? "centre" : "start";
+};
+
 const validStyle = (style) => !!(style && style.textProps && style.textProps.layerText &&
   style.textProps.layerText.textStyleRange && style.textProps.layerText.textStyleRange[0] &&
   style.textProps.layerText.paragraphStyleRange && style.textProps.layerText.paragraphStyleRange[0]);
@@ -185,6 +198,16 @@ export const prepareSmartPaste = async (request, adapter) => {
   const lines = (request.lines || []).filter((line) => line && typeof line.text === "string" && line.text.trim()).map(trimmedLine);
   if (!lines.length) throw new SmartPasteError("noText");
   clearGeometryCaches();
+  solverInternals.clearCaches();
+  try {
+    return await prepareSmartPasteInner(request, adapter, settings, lines);
+  } finally {
+    clearGeometryCaches();
+    solverInternals.clearCaches();
+  }
+};
+
+const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
   const input = await adapter.capture(request.trigger || { source: "manual" });
   if (!input) throw new SmartPasteError("noSelection");
   input.readingOrder = settings.readingOrder === "ltr" ? "ltr" : "rtl";
@@ -206,6 +229,7 @@ export const prepareSmartPaste = async (request, adapter) => {
       throw new SmartPasteError("shape", error && error.message);
     }
   }
+  const handDrawn = !input.openPlan && (input.source === "rectangle" || input.source === "lasso");
   const wanted = settings.distribute === false ? 1 : Math.min(3, lines.length);
   const chambers = wanted > 1 && plan.source === "wand" && plan.connected && subpaths ? chambersFor(input, plan, subpaths, wanted, { autoClean: !!settings.autoClean, forceSplit: !!settings.forceSplit }) : [plan];
   const breakPoints = breakPointsFor(settings.hyphenation || "off");
@@ -227,6 +251,10 @@ export const prepareSmartPaste = async (request, adapter) => {
       style,
       direction: settings.direction,
       padding: settings.padding || 0,
+      vertical: isVerticalStyle(style) || input.vertical === true,
+      // A style that is not vertical itself (new text is, where it is pasted)
+      // is centred for horizontal lines: its columns are set from the top
+      anchor: isVerticalStyle(style) ? columnAnchor(style) : "start",
     };
     const context = {
       page,
@@ -236,7 +264,9 @@ export const prepareSmartPaste = async (request, adapter) => {
       resolveRunStyle: adapter.resolveRunStyle,
       breakPoints,
       hyphenationLanguage: settings.hyphenation || "off",
-      sizePolicy: { minScale: (settings.minScale > 0 ? settings.minScale : 0.75) / enlargedBy, fixed: !!settings.keepSize },
+      // Only a bubble the Magic Wand found may shrink the text: a selection
+      // drawn by hand is the room the user wants it set in, at its size
+      sizePolicy: { minScale: (handDrawn ? 1 : settings.minScale > 0 ? settings.minScale : 0.75) / enlargedBy, fixed: !!settings.keepSize },
     };
     let text;
     try {
@@ -248,6 +278,9 @@ export const prepareSmartPaste = async (request, adapter) => {
     }
     sessions.push({
       plan: sessionPlan(chamber),
+      // The style this line is pasted with decides, like the classic paste:
+      // "Point text" or "Paragraph text", else the setting
+      pointText: resolveStylePointText(picked.style, !!settings.pointText),
       text: {
         params: text.params,
         renderedText: text.renderedText,
@@ -256,6 +289,7 @@ export const prepareSmartPaste = async (request, adapter) => {
         size: text.size,
         tier: text.tier,
         hyphenated: text.hyphenated,
+        vertical: payload.vertical,
         axis: text.candidate.axis,
         top: text.candidate.top,
         bottom: text.candidate.bottom,
@@ -270,6 +304,7 @@ export const prepareSmartPaste = async (request, adapter) => {
   }
   return {
     documentId: input.documentId,
+    resolution: input.resolution,
     source: input.source,
     selectionBounds: input.selectionBounds,
     pointText: !!settings.pointText,

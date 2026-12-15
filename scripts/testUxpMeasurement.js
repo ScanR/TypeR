@@ -116,7 +116,7 @@ const measure = async requests => {
   const line = { kind: 'line', params: lineParams(edges[0], style, 20, 72) };
   const atlas = { kind: 'atlas', count: 3, params: atlasParams(edges, style, 20, 72) };
   assert.deepStrictEqual(await measure(Array(24).fill(line)), Array(24).fill({ bounds }));
-  assert.strictEqual(sim.calls.length, 24, '24 lines need 24 native calls instead of 48');
+  assert.strictEqual(sim.calls.length, 1, '24 lines batch into 1 native call instead of 24');
   assert.strictEqual(sim.calls.flat().filter(c => c._obj === 'make').length, 1, 'Reuse the owned text layer');
   reset();
   const only = await measure([atlas]);
@@ -182,5 +182,15 @@ const measure = async requests => {
   ps.app.documents = savedDocuments;
   assert.strictEqual(refused.ok, false);
   assert.strictEqual(typeof refused.code, 'string', 'smartPaste answers a code instead of throwing');
+  // Undo sync: the panel records a classic paste between two history
+  // readings it asks for, so history moves are reported from the first of
+  // them on, without waiting for a smart paste commit. The host's own
+  // reading (the one it sends with each move) does not count.
+  const untracked = createLoader({ photoshop: ps, './photoshop': port.exports })('uxp-src/host/smartPaste.js');
+  assert.strictEqual(untracked.hasTrackedHistory(), false, 'nothing to follow before the first paste');
+  untracked.getHistorySnapshotObj();
+  assert.strictEqual(untracked.hasTrackedHistory(), false);
+  untracked.methods.getHistorySnapshot();
+  assert.strictEqual(untracked.hasTrackedHistory(), true, 'the panel asked for the history: its moves must be reported');
   console.log('UXP measurements passed: batched calls, mixed requests, DPI, fallback and history restoration');
 })().catch(error => { console.error(error); process.exitCode = 1; });
