@@ -2002,6 +2002,8 @@ const ContextProvider = React.memo(function ContextProvider(props) {
       return () => listenersRef.current.delete(listener);
     },
   }), [dispatch]);
+  // Studio can link a TXT file to each script tab. Photoshop has no web bridge.
+  React.useLayoutEffect(() => window.__typerWeb?.connectScriptStore?.(contextValue), [contextValue]);
   React.useLayoutEffect(() => {
     listenersRef.current.forEach((listener) => listener());
   }, [state]);
