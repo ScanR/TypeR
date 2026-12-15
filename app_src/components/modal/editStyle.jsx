@@ -537,7 +537,7 @@ const EditStyleModal = React.memo(function EditStyleModal() {
                   </button>
                 </div>
               </div>
-              <div className="field-descr">{locale.editStyleBackgroundColorDescr || "Choose a background color for this style in the list, or pick from the 10 random palettes."}</div>
+              <div className="field-descr">{locale.editStyleBackgroundColorDescr || "Choose a background color for this style in the list, or pick from the 10 random colors."}</div>
             </div>
           </div>
           <div className="fields style-edit-actions hostBrdTopContrast">
