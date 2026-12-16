@@ -6,6 +6,8 @@ import config from '../../config';
 import {getWhatsNewDock, isTourModal, restoreTourTuning, whatsNewSession} from '../../whatsNewSession';
 import {getGuideStyle} from '../../whatsNewGuide';
 import {fetchBody} from '../../network';
+import {isStudioInstalled} from '../../openInStudio';
+import {prepareStudioExperiment} from '../../studioPromoExperiment';
 import {
     STUDIO_PROMO_OFF_KEY,
     STUDIO_PROMO_RECORD_KEY,
@@ -195,19 +197,26 @@ const Modal = React.memo(function Modal() {
         } catch (error) {}
         // Test mode shows it whatever the site and what was answered before
         if (testConfig && testConfig.forceStudioPromo) {
-            setStudioPromo({promo: {id: 1}, test: true});
+            setStudioPromo({test: true, variant: testConfig.forceStudioPromo === 'D' ? 'D' : 'B'});
             return undefined;
         }
         if (!knownUser.current || readStorage(STUDIO_PROMO_OFF_KEY) === true) return undefined;
         let active = true;
-        fetchBody(STUDIO_PROMO_URL, {}, 'json', 10000).then((data) => {
+        fetchBody(STUDIO_PROMO_URL, {}, 'json', 10000).then(async (data) => {
             const promo = parseStudioPromo(data);
-            if (!active || !shouldShowStudioPromo({
+            if (!active || !promo) return;
+            if (!promo.experiment && !shouldShowStudioPromo({
                 promo,
                 record: readStorage(STUDIO_PROMO_RECORD_KEY),
                 off: readStorage(STUDIO_PROMO_OFF_KEY),
                 now: Date.now(),
             })) return;
+            if (await isStudioInstalled() || !active) return;
+            if (promo.experiment) {
+                const experiment = prepareStudioExperiment(promo);
+                if (experiment) setStudioPromo({experiment, variant: experiment.variant});
+                return;
+            }
             setStudioPromo({promo});
         }).catch(() => {
             // Offline or no switch on the site: nothing to show

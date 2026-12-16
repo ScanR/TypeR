@@ -12,6 +12,7 @@ import {
     STUDIO_WEB_URL,
     closeStudioPromo,
 } from '../../studioPromo';
+import {reportStudioPromo} from '../../studioPromoExperiment';
 import {studioDownloadUrl} from '../../openInStudio';
 import preview from '../../assets/typer-studio-preview.jpg';
 import logo from '../../assets/typer-logo-64.png';
@@ -31,31 +32,43 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
     // Shown by the test mode: leaves no answer behind
     const [hideForGood, setHideForGood] = React.useState(false);
 
-    const finish = (later) => {
-        if (promo && !data.test) {
-            const record = closeStudioPromo({
-                promo,
-                record: readStorage(STUDIO_PROMO_RECORD_KEY),
-                later,
-                now: Date.now(),
-            });
-            writeToStorage({[STUDIO_PROMO_RECORD_KEY]: record});
+    const {variant, experiment} = data;
+    const finished = React.useRef(false);
+    React.useEffect(() => {
+        if (!experiment || data.test) return undefined;
+        // A collapsed Photoshop panel can start up before it becomes visible.
+        const viewed = () => {
+            if (document.hidden || finished.current) return;
+            document.removeEventListener('visibilitychange', viewed);
+            reportStudioPromo(experiment, 'view');
+        };
+        document.addEventListener('visibilitychange', viewed);
+        viewed();
+        return () => document.removeEventListener('visibilitychange', viewed);
+    }, [experiment, data.test]);
+
+    const finish = (action) => {
+        if (finished.current) return;
+        finished.current = true;
+        if (action === 'download') openUrl(studioDownloadUrl());
+        if (action === 'try') openUrl(STUDIO_WEB_URL);
+        if (!data.test) {
+            if (experiment) reportStudioPromo(experiment, action, hideForGood);
+            if (promo) {
+                const record = closeStudioPromo({
+                    promo,
+                    record: readStorage(STUDIO_PROMO_RECORD_KEY),
+                    later: action === 'later' || action === 'close',
+                    now: Date.now(),
+                });
+                writeToStorage({[STUDIO_PROMO_RECORD_KEY]: record});
+            }
+            if (hideForGood) writeToStorage({[STUDIO_PROMO_OFF_KEY]: true});
         }
-        if (hideForGood && !data.test) writeToStorage({[STUDIO_PROMO_OFF_KEY]: true});
         context.dispatch({type: 'setModal'});
     };
-    const later = () => finish(true);
-    useModalClose(later);
-
-    const tryOnline = () => {
-        openUrl(STUDIO_WEB_URL);
-        finish(false);
-    };
-    const download = () => {
-        // The installer for this computer: .exe, or the .dmg for its Mac chip
-        openUrl(studioDownloadUrl());
-        finish(false);
-    };
+    const close = () => finish('close');
+    useModalClose(close);
 
     return (
         <div className="studio-promo">
@@ -63,7 +76,7 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                 <div className="studio-promo-hero">
                     <img src={preview} alt="" />
                     <span className="studio-promo-badge">{locale.studioPromoBadge}</span>
-                    <button type="button" className="studio-promo-close" title={locale.close} onClick={later}>
+                    <button type="button" className="studio-promo-close" title={locale.close} onClick={close}>
                         <FiX size={14} />
                     </button>
                 </div>
@@ -72,7 +85,12 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                         <img className="studio-promo-logo" src={logo} alt="" />
                         <span className="studio-promo-name">TypeR Studio</span>
                     </div>
-                    <p className="studio-promo-pitch">{locale.studioPromoPitch}</p>
+                    {variant && <h2 className="studio-promo-headline">
+                        {variant === 'B' ? locale.studioPromoHeadlineB : locale.studioPromoHeadlineD}
+                    </h2>}
+                    <p className="studio-promo-pitch">
+                        {variant === 'D' ? locale.studioPromoPitchD : variant === 'B' ? locale.studioPromoPitchB : locale.studioPromoPitch}
+                    </p>
                     <ul className="studio-promo-features">
                         {FEATURES.map(({icon: Icon, title, text}) => (
                             <li key={title}>
@@ -90,14 +108,15 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                         <span>macOS</span>
                     </div>
                 </div>
-                <div className="studio-promo-actions hostBgdLight">
-                    <button type="button" className="topcoat-button--large--cta" onClick={tryOnline}>
-                        <FiGlobe size={14} /> {locale.studioPromoTry}
-                    </button>
-                    <button type="button" className="topcoat-button--large" onClick={download}>
-                        <FiDownload size={14} /> {locale.studioPromoDownload}
-                    </button>
-                </div>
+                {variant === 'D' && <p className="studio-promo-challenge">{locale.studioPromoChallengeD}</p>}
+            </div>
+            <div className="studio-promo-actions hostBgdLight">
+                <button type="button" className="topcoat-button--large--cta" onClick={() => finish('download')}>
+                    <FiDownload size={14} /> {locale.studioPromoDownload}
+                </button>
+                <button type="button" className="topcoat-button--large" onClick={() => finish('try')}>
+                    <FiGlobe size={14} /> {locale.studioPromoTry}
+                </button>
             </div>
             <div className="app-modal-footer hostBrdTopContrast studio-promo-footer">
                 <label className="studio-promo-hide">
@@ -105,7 +124,7 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                     <div className="settings-checkbox-custom"></div>
                     <span>{locale.studioPromoHide}</span>
                 </label>
-                <button type="button" className="topcoat-button--large--quiet" onClick={later}>
+                <button type="button" className="topcoat-button--large--quiet" onClick={() => finish('later')}>
                     {locale.studioPromoLater}
                 </button>
             </div>

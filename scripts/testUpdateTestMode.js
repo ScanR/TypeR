@@ -42,6 +42,11 @@ assert.strictEqual(parseUpdateTestConfig({
   currentVersion: "2.9.9",
   forceStudioPromo: true,
 }).forceStudioPromo, true, "the test mode can show the TypeR Studio window");
+for (const variant of ["B", "D"]) {
+  assert.strictEqual(parseUpdateTestConfig({
+    enabled: true, releasesUrl: "http://localhost/releases", currentVersion: "3.1.0", forceStudioPromo: variant,
+  }).forceStudioPromo, variant);
+}
 assert.strictEqual(parseUpdateTestConfig("not json"), null);
 assert.strictEqual(parseUpdateTestConfig({ enabled: false }), null);
 assert.strictEqual(parseUpdateTestConfig({

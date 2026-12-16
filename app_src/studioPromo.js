@@ -15,7 +15,7 @@ export const STUDIO_PROMO_OFF_KEY = "studioPromoOff";
 
 const isPositiveInteger = (value) => typeof value === "number" && isFinite(value) && Math.floor(value) === value && value > 0;
 
-// The announcement the site turns on, { id }, or null
+// Older builds only read the outer switch. Never bump its id to launch B/D.
 export const parseStudioPromo = (data) => {
   let value = data;
   if (typeof value === "string") {
@@ -28,6 +28,11 @@ export const parseStudioPromo = (data) => {
   const promo = value && typeof value === "object" ? value.studioPromo : null;
   if (!promo || typeof promo !== "object" || promo.enabled !== true) return null;
   if (!isPositiveInteger(promo.id)) return null;
+  if (promo.experiment && promo.experiment.enabled === true) {
+    const id = promo.experiment.id;
+    if (!isPositiveInteger(id) || id === promo.id || id > 2147483647) return null;
+    return { id, experiment: true };
+  }
   return { id: promo.id };
 };
 
@@ -57,3 +62,16 @@ export const closeStudioPromo = ({ promo, record, later, now }) => {
 
 // TypeR Studio runs this panel in its own window
 export const isInsideStudio = () => typeof window !== "undefined" && !!window.__typerWeb;
+
+// A random key for this campaign only. It also lets the counter merge a click
+// with its impression when requests arrive twice or in the opposite order.
+export const assignStudioPromo = (promo, previous, random = Math.random) => {
+  if (previous && previous.id === promo.id && (previous.variant === "B" || previous.variant === "D")
+    && typeof previous.token === "string" && /^[0-9a-f]{32}$/.test(previous.token)) {
+    return { id: promo.id, variant: previous.variant, token: previous.token };
+  }
+  const variant = random() < 0.5 ? "B" : "D";
+  let token = "";
+  for (let i = 0; i < 32; i++) token += Math.floor(random() * 16).toString(16);
+  return { id: promo.id, variant, token };
+};

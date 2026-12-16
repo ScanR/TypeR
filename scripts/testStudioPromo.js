@@ -60,3 +60,95 @@ assert.deepStrictEqual(
 );
 
 console.log("Studio promo tests passed");
+
+const campaign = (enabled, id = 2) => parseStudioPromo({ studioPromo: {
+  enabled: true, id: 1, experiment: { enabled, id },
+} });
+assert.deepStrictEqual(campaign(false), { id: 1 });
+assert.deepStrictEqual(campaign(true), { id: 2, experiment: true });
+assert.strictEqual(campaign(true, 1), null);
+assert.strictEqual(campaign(true, "2"), null);
+const { assignStudioPromo } = loaded.exports;
+const b = assignStudioPromo(campaign(true), null, () => 0.4999);
+assert.strictEqual(b.variant, "B");
+assert.deepStrictEqual(assignStudioPromo(campaign(true), b, () => 0.9), b);
+assert.strictEqual(assignStudioPromo(campaign(true, 3), b, () => 0.5).variant, "D");
+
+// The same mirrored file is shared by every profile in one installation.
+const requests = [];
+const disk = {};
+global.window = {
+  SystemPath: { EXTENSION: "extension" },
+  CSInterface: class { getSystemPath() { return "/plugin"; } },
+  cep: { fs: {
+    readFile: (name) => name in disk ? { err: 0, data: disk[name] } : { err: 2 },
+    writeFile(name, value) { disk[name] = value; return { err: 0 }; },
+  } },
+};
+const load = require("./helpers/loadAppModule")({
+  "./network": { fetchBody(url, settings) {
+    assert.strictEqual(url, "https://stats.teamscanr.fr/studio-promo");
+    assert.strictEqual(settings.method, "POST");
+    requests.push(JSON.parse(settings.body));
+    return Promise.resolve("");
+  } },
+});
+const { prepareStudioExperiment, reportStudioPromo } = load("app_src/studioPromoExperiment.js");
+const first = prepareStudioExperiment(campaign(true));
+assert.deepStrictEqual(prepareStudioExperiment(campaign(true)), first);
+assert.strictEqual(requests.length, 0);
+reportStudioPromo(first, "view");
+reportStudioPromo(first, "close");
+assert.strictEqual(prepareStudioExperiment(campaign(true)), null);
+const afterWeek = Date.now() + STUDIO_PROMO_REMIND_MS;
+const reminder = prepareStudioExperiment(campaign(true), afterWeek);
+assert.strictEqual(reminder.variant, first.variant);
+assert.strictEqual(reminder.token, first.token);
+reportStudioPromo(reminder, "view");
+reportStudioPromo(reminder, "download");
+assert.strictEqual(prepareStudioExperiment(campaign(true), afterWeek * 2), null);
+assert.deepStrictEqual(requests, ["view", "close", "view", "download"].map((action, i) => ({
+  campaign: 2, variant: first.variant, token: first.token, round: i < 2 ? 1 : 2, action,
+})));
+reportStudioPromo(prepareStudioExperiment(campaign(true, 3)), "later", true);
+assert.strictEqual(prepareStudioExperiment(campaign(true, 4)), null);
+delete global.window;
+
+// Exercise the actual buttons and preview mode without sending network requests.
+const React = require("react");
+const locale = Object.fromEntries(fs.readFileSync(path.join(rootDir, "locale/messages.properties"), "utf8")
+  .split(/\r?\n/).filter(line => line.includes("=")).map(line => line.split("=")));
+for (const variant of ["B", "D"]) {
+  const events = [];
+  const opened = [];
+  const test = variant === "D";
+  const modalData = { variant, test, experiment: test ? undefined : first };
+  const ui = require("./helpers/loadAppModule")({
+    "./studioPromo.scss": {}, "../../assets/typer-studio-preview.jpg": "", "../../assets/typer-logo-64.png": "",
+    "../../context": { useContext: () => ({ state: { modalData }, dispatch: () => {} }) },
+    "../../utils": { locale, openUrl: url => opened.push(url) },
+    "../../openInStudio": { studioDownloadUrl: () => "installer" },
+    "../../modalClose": { useModalClose() {} },
+    "../../studioPromoExperiment": { reportStudioPromo: (_, action) => events.push(action) },
+    react: { ...React, useEffect: fn => fn(), useState: initial => [initial], useRef: current => ({ current }) },
+  });
+  const modal = ui("app_src/components/modal/studioPromo.jsx").default;
+  global.document = { addEventListener() {}, removeEventListener() {} };
+  const tree = modal.type();
+  const html = require("react-dom/server").renderToStaticMarkup(tree);
+  assert.ok(html.includes(locale["studioPromoHeadline" + variant]));
+  assert.ok(html.includes(locale["studioPromoPitch" + variant]));
+  assert.strictEqual(html.includes("studio-promo-challenge"), variant === "D");
+  const actions = tree.props.children.find(child => child.props.className.includes("studio-promo-actions"));
+  const [primary, secondary] = actions.props.children;
+  assert.ok(primary.props.className.includes("--cta"));
+  assert.ok(primary.props.children.includes("Download for free"));
+  assert.ok(secondary.props.children.includes("Try it online"));
+  const button = test ? secondary : primary;
+  button.props.onClick();
+  button.props.onClick();
+  assert.deepStrictEqual(opened, [test ? loaded.exports.STUDIO_WEB_URL : "installer"]);
+  assert.deepStrictEqual(events, test ? [] : ["view", "download"]);
+  delete global.document;
+}
+console.log("Studio B/D campaign tests passed");
