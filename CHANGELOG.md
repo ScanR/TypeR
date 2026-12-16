@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.0
+
+- Pasting, centering text and applying styles are faster, especially in the Legacy (CEP) panel. Editing a line in a long script no longer requires reading the whole script again.
+- Right-click **Paste** to split a text layer into words or letters. Right-click **Center** to harmonize text sizes in a selection, on a page or across an imported chapter. Changed pages stay open for review.
+- Right-click **TextShapeR** to edit line breaks, **Auto clean** to fill a selection with black or white, or the folder button to save PSD, JPG or PNG copies in bulk.
+- Right-click a tab to import a Word (.docx) or plain text (.txt) script. Search it with **Ctrl+F** (**Cmd+F** on Mac). Enter and Shift+Enter move through matches without changing the line to paste.
+- Smart Paste fits Chinese and Japanese text, including vertical columns. A selection drawn by hand keeps the style’s size.
+
 ## 3.0.5
 
 - Windows: Photoshop's tool keys and the shortcuts of actions no longer die after a paste in the new TypeR. Since 3.0.2, every paste, style or TextShapeR change gave the keyboard focus to a hidden element of the panel, to take it out of the panel's WebView, even when the document already had it (a paste by shortcut). A UXP panel that holds the focus on Windows keeps Photoshop's keys for itself, so the tool keys stayed dead until a click on the document; the Legacy panel was not affected. TypeR no longer gives the focus to the panel: after a paste by shortcut it leaves the focus where it is, and after a click in the panel it asks TypeR Shortcuts.exe alone to hand the focus back to Photoshop's window. Not yet confirmed on a Windows computer.
