@@ -109,7 +109,9 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     const availableHeight = appHeightRef.current - bottomHeight - minMiddleHeight;
     const upperBound = Math.max(minPreviewHeight, Math.min(maxPreviewHeight, availableHeight));
     topHeightRef.current = Math.min(upperBound, Math.max(minPreviewHeight, requestedHeight));
-    topBlock.current.style.height = topHeightRef.current + "px";
+    // A wrapped tip can push the arrows below the saved height. Let the
+    // block grow temporarily without saving the extra space as a preference.
+    topBlock.current.style.minHeight = topHeightRef.current + "px";
     resizeTextArea(!!height);
   };
 
@@ -136,7 +138,8 @@ const ResizeableCont = React.memo(function ResizeableCont() {
       bottomBlock.current.style.height = "";
       return;
     }
-    const maxBottomHeight = appHeightRef.current - (appHeightRef.current > 450 ? topHeight : 0) - minMiddleHeight;
+    const previewHeight = topBlock.current?.offsetHeight || 0;
+    const maxBottomHeight = appHeightRef.current - previewHeight - minMiddleHeight;
     bottomHeightRef.current = resolveBottomHeight(height, readStorage("bottomHeight"), maxBottomHeight);
     bottomBlock.current.style.height = bottomHeightRef.current + "px";
     resizeTextArea(!!height);
@@ -153,10 +156,19 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     window.addEventListener("resize", setAppSize);
     setAppSize();
 
+    // Tips can appear or close without a window resize.
+    let observer;
+    if (topBlock.current && typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(() => {
+        if (!draggingRef.current && !topDraggingRef.current) setBottomSize();
+      });
+      observer.observe(topBlock.current);
+    }
     return () => {
+      if (observer) observer.disconnect();
       window.removeEventListener("resize", setAppSize);
     };
-  }, [previewSized, textShown, stylesShown, sizes.previewHeight]);
+  }, [previewMounted, previewSized, textShown, stylesShown, sizes.previewHeight]);
 
   // Global interface scale (zoom keeps layout math in CSS pixels)
   React.useEffect(() => {
@@ -177,7 +189,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
         <div
           className="top-block preview-block"
           ref={topBlock}
-          style={previewSized ? { height: topHeight } : previewButtonsOnly ? undefined : { display: "none" }}
+          style={previewSized ? { minHeight: topHeight } : previewButtonsOnly ? undefined : { display: "none" }}
         >
           <PreviewBlock />
         </div>

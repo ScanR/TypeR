@@ -17,9 +17,8 @@
 
 @media (max-height: 450px) {
   .top-block {
-    flex: 0 0 auto;
-    height: auto !important;
-    min-height: auto;
+    // The preview row is hidden in short panels.
+    min-height: 0 !important;
   }
 }
 .top-divider {
