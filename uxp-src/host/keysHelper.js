@@ -86,13 +86,15 @@ const macCommands = (binaryPath, statePath) => ({
 });
 
 // "<state>|<beat>", with "|F" while a Photoshop tooltip holds the keyboard
-// focus (Windows reader); anything else (the "a" TypeR writes before the first
-// start) has no beat
+// focus on Windows or "|R" for Rosetta on macOS. Anything else (the "a"
+// TypeR writes before the first start) has no beat.
 function parseState(text) {
   const value = String(text || "").trim();
-  const match = /^(.*?)\|(\d+)(\|F)?$/.exec(value);
+  const match = /^(.*?)\|(\d+)(\|[FR])?$/.exec(value);
   if (!match) return { state: value || "a", beat: null, focusStolen: false };
-  return { state: match[1].trim() || "a", beat: match[2], focusStolen: !!match[3] };
+  const report = { state: match[1].trim() || "a", beat: match[2], focusStolen: match[3] === "|F" };
+  if (match[3] === "|R") report.rosetta = true;
+  return report;
 }
 
 // When to (re)start the reader and whether its last state is still current.
@@ -244,7 +246,7 @@ function needsPlatformPackage() {
 // Set at build time: only UXP-Windows.ccx carries the Windows reader
 const WINDOWS_PACKAGE = typeof TYPER_WINDOWS_READER !== "undefined" && TYPER_WINDOWS_READER;
 
-async function start(onMouseLine, onFocusStolen, onFocusReleased) {
+async function start(onMouseLine, onFocusStolen, onFocusReleased, onRosetta) {
   if (os.platform() === "win32" && !WINDOWS_PACKAGE) return false;
   mouseListener = onMouseLine || null;
   focusListener = onFocusStolen || null;
@@ -298,6 +300,10 @@ async function start(onMouseLine, onFocusStolen, onFocusReleased) {
     const fresh = watchdog.fresh(now);
     keyboard.setState(fresh ? last.state : "a");
     lastReport = fresh ? last : null;
+    if (fresh && last.rosetta && onRosetta) {
+      onRosetta();
+      onRosetta = null;
+    }
     // A tooltip took the focus: reported once, then again while it lasts
     if (fresh && last.focusStolen && focusListener && now - lastFocusReport >= FOCUS_RETRY_MS) {
       lastFocusReport = now;

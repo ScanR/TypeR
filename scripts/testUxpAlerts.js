@@ -66,5 +66,38 @@ vm.runInNewContext(callback + "\nthis.alert = nativeAlert;", scope);
   assert.strictEqual(nodes.find(node => node.tag === "sp-icon").attributes.name, "ui:InfoMedium");
   nodes.find(node => node.tag === "dialog").events.keydown({ key: "Enter" });
   assert.strictEqual(await information, "");
+  nodes.length = 0;
+  const queue = [];
+  let platform = "win32";
+  let state = "loading";
+  Object.assign(scope, {
+    os: { platform: () => platform },
+    panelVisible: true,
+    panelStartup: { getState: () => state },
+    readLocaleStrings: () => ({ uxpRosettaTitle: "Photoshop utilise Rosetta", uxpRosettaText: "Décochez « Ouvrir avec Rosetta »." }),
+    enqueue: task => { queue.push(task); return Promise.resolve(); },
+  });
+  scope.onRosetta();
+  assert.strictEqual(queue.length, 0, "Windows ignores the Rosetta marker");
+  platform = "darwin";
+  scope.showRosettaNotice();
+  assert.strictEqual(queue.length, 0, "No notice without a positive Mac report");
+  scope.onRosetta();
+  await queue.shift()();
+  assert.strictEqual(nodes.length, 0, "Wait for the app and its translations");
+  state = "ready";
+  scope.showRosettaNotice();
+  scope.panelVisible = false;
+  await queue.shift()();
+  assert.strictEqual(nodes.length, 0, "The panel was hidden while the notice was queued");
+  scope.panelVisible = true;
+  scope.showRosettaNotice();
+  const notice = queue.shift()();
+  assert.strictEqual(dialogOptions.title, "Photoshop utilise Rosetta");
+  assert.strictEqual(nodes.find(node => node.tag === "sp-body").textContent, "Décochez « Ouvrir avec Rosetta ».");
+  nodes.find(node => node.tag === "sp-button").events.click();
+  await notice;
+  scope.showRosettaNotice();
+  assert.strictEqual(queue.length, 0, "Reopening the panel must not repeat the notice");
   console.log("UXP success/error alert tests passed");
 })().catch(error => { console.error(error); process.exit(1); });

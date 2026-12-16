@@ -216,6 +216,8 @@ const loadKeysHelper = () => {
   assert.deepStrictEqual(keys.parseState("a|7"), { state: "a", beat: "7", focusStolen: false });
   // The Windows reader adds "|F" while a Photoshop tooltip holds the keyboard focus
   assert.deepStrictEqual(keys.parseState("aCTRLa|8|F"), { state: "aCTRLa", beat: "8", focusStolen: true });
+  assert.deepStrictEqual(keys.parseState("aWINa|9|R"), { state: "aWINa", beat: "9", focusStolen: false, rosetta: true });
+  assert.strictEqual(keys.parseState("a|R").rosetta, undefined, "A marker without a beat is not a report");
   assert.deepStrictEqual(keys.parseState("a"), { state: "a", beat: null, focusStolen: false }, "TypeR's own placeholder has no beat");
   assert.deepStrictEqual(keys.parseState(""), { state: "a", beat: null, focusStolen: false });
 

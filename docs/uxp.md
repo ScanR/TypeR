@@ -36,7 +36,10 @@ runtime around it differs:
   such as Return, Tab or function keys. Asking from it does not add Photoshop to that list, so it
   reports the permission in `<state file>.access` and the panel offers to open the pane
   (`app_src/keyboardAccess.js`). Once it is granted the reader exits and the plugin starts a new one,
-  which sees every key: Photoshop needs no restart.
+    which sees every key: Photoshop needs no restart. At launch the macOS reader also checks
+    `P_TRANSLATED` on Photoshop's PID. Only a positive result adds `|R` to its reports. The UXP
+    host then suggests turning off “Open using Rosetta” once per plugin run, when the panel
+    is ready and visible. The reader's own architecture and UXP's `os.arch()` are irrelevant.
 - `webpack.uxp.config.js`, `scripts/buildUxp.js` — build and packaging.
 
 ## How a host call travels

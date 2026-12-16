@@ -16,9 +16,9 @@
 // puts it in the list from here, and the count of key presses is no way around
 // it, as it comes half a second late. "<state file>.access" holds 1 or 0, so
 // the panel can tell the user and open the right pane.
-// The file holds "<state>|<beat>": the beat moves on every write and at
-// least once a second, so the plugin can tell a quiet keyboard from a dead
-// helper (uxp-src/host/keysHelper.js restarts it).
+// The file holds "<state>|<beat>" (plus "|R" for Photoshop under Rosetta):
+// the beat moves on every write and at least once a second, so the plugin
+// can tell a quiet keyboard from a dead helper (keysHelper.js restarts it).
 // Mouse side buttons go to a second file (<state file>.mouse) as
 // "<pid>-<press number> MB|<5|6>|<modifiers>|Photoshop", the line format of
 // the CEP panel's Windows watcher.
@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -72,6 +73,17 @@ static const NamedKey *namedKey(CGKeyCode key) {
     if (kNamedKeys[i].code == key) return &kNamedKeys[i];
   }
   return NULL;
+}
+
+// Query Photoshop itself. The architecture of this helper can differ from
+// its parent's, and an Intel Mac runs x86_64 without Rosetta.
+static int photoshopUsesRosetta(pid_t photoshop) {
+  if (photoshop <= 0) return 0;
+  int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, photoshop};
+  struct kinfo_proc info;
+  size_t size = sizeof(info);
+  return sysctl(query, 4, &info, &size, NULL, 0) == 0 && size == sizeof(info) &&
+         (info.kp_proc.p_flag & P_TRANSLATED) != 0;
 }
 
 static int photoshopFrontmost(pid_t photoshop) {
@@ -197,6 +209,7 @@ int main(int argc, const char **argv) {
   if (argc < 2) return 1;
   const char *statePath = argv[1];
   pid_t photoshop = argc > 2 ? (pid_t)atoi(argv[2]) : 0;
+  const char *suffix = photoshopUsesRosetta(photoshop) ? "|R" : "";
   char mousePath[4096];
   snprintf(mousePath, sizeof(mousePath), "%s.mouse", statePath);
   signal(SIGHUP, SIG_IGN);
@@ -273,7 +286,7 @@ int main(int argc, const char **argv) {
         // a second with the next beat
         if (changed || ++sinceWrite >= 50) {
           char line[600];
-          snprintf(line, sizeof(line), "%s|%lu", shown, ++beat);
+          snprintf(line, sizeof(line), "%s|%lu%s", shown, ++beat, suffix);
           writeAtomically(statePath, line);
           sinceWrite = 0;
         }

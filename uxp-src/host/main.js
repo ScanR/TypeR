@@ -347,6 +347,25 @@ function nativeAlert(data) {
     .finally(() => dialog.remove());
 }
 
+// The reader reports Rosetta once per plugin run, before or after appReady.
+// Wait for a visible panel, and queue the notice behind other dialogs.
+let rosettaNoticePending = false;
+function onRosetta() {
+  if (os.platform() !== "darwin") return;
+  rosettaNoticePending = true;
+  showRosettaNotice();
+}
+
+function showRosettaNotice() {
+  if (!rosettaNoticePending) return;
+  enqueue(() => {
+    if (!rosettaNoticePending || !panelVisible || panelStartup.getState() !== "ready") return;
+    const strings = readLocaleStrings();
+    rosettaNoticePending = false;
+    return nativeAlert({ title: strings.uxpRosettaTitle, text: strings.uxpRosettaText });
+  }).catch(error => console.error("TypeR: Rosetta notice", error));
+}
+
 function nativeConfirm(data) {
   if (!data) return "";
   const strings = readLocaleStrings();
@@ -669,6 +688,7 @@ function handlePanelMessage(message, generation, channel) {
     autoReloaded = false;
     panelEditing = false;
     panelStartup.appReady();
+    showRosettaNotice();
     // The fallback must be usable before starting any optional native repair.
     if (inPanel && storageRefusal) {
       webViewRepair.start(storageRefusal.kind).catch(error => console.error('TypeR: WebView repair', String(error && error.message || error)));
@@ -1042,7 +1062,8 @@ async function startOnce() {
   keysHelper.start(
     (line) => post({ type: "watcherLine", line }),
     () => queueFocusRestore("reader"),
-    (answer) => debugNote("focus.release", answer)
+    (answer) => debugNote("focus.release", answer),
+    onRosetta
   ).catch((error) => console.error("TypeR keys", error));
   services.removeStalePluginFolders().catch((error) => console.error("TypeR: plugin cleanup", error));
   services.removeUpdateFolder().catch((error) => console.error("TypeR: update cleanup", error));
@@ -1087,6 +1108,7 @@ uxp.entrypoints.setup({
         panelVisible = true;
         if (typeof keysHelper.setPanelVisible === "function") keysHelper.setPanelVisible(true);
         panelStartup.setVisible(true);
+        showRosettaNotice();
         // A panel may be created hidden long before the user opens it.
         // Start a fresh visible grace period and invalidate old async reads.
         if (!wasVisible && webViewAttempt) watchWebViewRefusal(viewGeneration, webViewAttempt);
