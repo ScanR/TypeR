@@ -30,12 +30,13 @@ console.log('Main layout height tests passed');
 // grow, and the styles block must give back the extra room while it is open.
 const React = require('react');
 const effects = [];
+let saved;
 const layout = require('./helpers/loadAppModule')()('app_src/uiLayout.js').normalizeUiLayout(null);
 const component = require('./helpers/loadAppModule')({
-  react: { ...React, memo: fn => fn, useRef: current => ({ current }), useEffect: fn => effects.push(fn) },
+  react: { ...React, memo: fn => fn, useRef: current => ({ current }), useLayoutEffect: fn => effects.push(fn), useEffect() {} },
   './main.scss': stub,
   '../../utils': { readStorage: () => 600, resizeTextArea() {} },
-  '../../context': { useContext: () => ({ state: { uiLayout: layout } }) },
+  '../../context': { useContext: () => ({ state: { uiLayout: layout }, dispatch: action => { saved = action.layout; } }) },
   '../../panelParts': { usePartHosts: () => ({}) },
   '../modal/modal': 'modal', '../textBlock/textBlock': 'text', '../tabBar/tabBar': 'tabs',
   '../previewBlock/previewBlock': 'preview', '../stylesBlock/stylesBlock': 'styles',
@@ -46,23 +47,40 @@ const [preview, , styles] = body.props.children[2];
 const top = preview.props.children[0];
 const bottom = styles.props.children[1];
 assert.deepStrictEqual(top.props.style, { minHeight: 130 });
-body.ref.current = { style: {} };
-top.ref.current = { style: {}, offsetHeight: 155 };
+body.ref.current = { style: {}, classList: { add() {}, remove() {} } };
+const actions = { rowGap: '5px' };
+let tip = { offsetHeight: 42, offsetTop: 34, parentElement: actions };
+top.ref.current = {
+  style: {},
+  querySelector: selector => selector === '.preview-top' ? actions : tip,
+  get offsetHeight() { return parseInt(this.style.minHeight, 10); },
+};
 bottom.ref.current = { style: {}, offsetHeight: 70 };
 global.document = { documentElement: { clientHeight: 670 } };
-global.window = { addEventListener() {}, removeEventListener() {} };
+global.window = { addEventListener() {}, removeEventListener() {}, getComputedStyle: node => node };
 let resize;
 global.ResizeObserver = class {
   constructor(callback) { resize = callback; }
-  observe(element) { assert.strictEqual(element, top.ref.current); }
+  observe(element) { assert.ok(element === top.ref.current || element === actions); }
   disconnect() {}
 };
 const cleanup = effects[0]();
-assert.deepStrictEqual(top.ref.current.style, { minHeight: '130px' });
-assert.strictEqual(bottom.ref.current.style.height, '415px');
-top.ref.current.offsetHeight = 130;
-resize();
-assert.strictEqual(bottom.ref.current.style.height, '440px');
+assert.strictEqual(top.ref.current.style.minHeight, '177px');
+assert.strictEqual(bottom.ref.current.style.height, '393px');
+// Legacy CEP implements gap with margins. A narrower panel wraps to three lines.
+delete actions.rowGap;
+tip = { offsetHeight: 56, offsetTop: 34, parentElement: actions, marginBottom: '5px' };
+resize([{ target: actions }]);
+assert.strictEqual(top.ref.current.style.minHeight, '191px');
+preview.props.children[1].props.onMouseDown({ pageY: 191, preventDefault() {} });
+body.props.onMouseMove({ pageY: 211, preventDefault() {} });
+body.props.onMouseUp();
+assert.strictEqual(top.ref.current.style.minHeight, '211px');
+assert.strictEqual(saved.sizes.previewHeight, 150);
+tip = null;
+resize([{ target: actions }]);
+assert.strictEqual(top.ref.current.style.minHeight, '150px');
+assert.strictEqual(bottom.ref.current.style.height, '420px');
 cleanup();
 delete global.ResizeObserver;
 delete global.window;

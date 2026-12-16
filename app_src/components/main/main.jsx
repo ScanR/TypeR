@@ -17,6 +17,17 @@ const minBottomHeight = 70;
 const minPreviewHeight = 80;
 const maxPreviewHeight = 300;
 
+// The performance tip occupies a full flex row. Legacy CEP emulates the
+// row gap with a bottom margin on each item.
+const performanceTipHeight = (top) => {
+  const tip = top.querySelector(".preview-top_textshaper-performance-tip");
+  if (!tip) return 0;
+  const row = window.getComputedStyle(tip.parentElement);
+  const margin = parseFloat(window.getComputedStyle(tip).marginBottom) || 0;
+  const gap = tip.offsetTop ? parseFloat(row.rowGap) || 0 : parseFloat(row.marginBottom) || 0;
+  return tip.offsetHeight + margin + gap;
+};
+
 // Clamp the requested (or stored) text block height to the window. The stored
 // height must be clamped too, otherwise a height saved in a taller window can
 // push the middle block to zero after a restart.
@@ -28,7 +39,10 @@ export const resolveBottomHeight = (requested, stored, maxBottomHeight) => {
 };
 
 const ResizeableCont = React.memo(function ResizeableCont() {
-  const context = useContext((state) => ({ uiLayout: state.uiLayout }));
+  const context = useContext((state) => ({
+    uiLayout: state.uiLayout,
+    textShapeRPerformanceTipVisible: state.textShapeRPerformanceTipVisible,
+  }));
   const uiLayout = context.state.uiLayout;
   const { order, visible, sizes } = uiLayout;
   const appBlock = React.useRef();
@@ -62,7 +76,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
   const startTopResize = (e) => {
     if (!topBlock.current || document.documentElement.clientHeight <= 450) return;
     e.preventDefault();
-    topResizeStartHRef.current = topBlock.current.offsetHeight;
+    topResizeStartHRef.current = topBlock.current.offsetHeight - performanceTipHeight(topBlock.current);
     topResizeStartYRef.current = e.pageY;
     topDraggingRef.current = true;
     appBlock.current?.classList.add("is-resizing");
@@ -100,6 +114,12 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     }
   };
 
+  const applyTopHeight = () => {
+    // Keep the entire saved preview available below the temporary tip.
+    const top = topBlock.current;
+    top.style.minHeight = (topHeightRef.current + performanceTipHeight(top)) + "px";
+  };
+
   const setTopSize = (height) => {
     if (!topBlock.current || !previewSized) return;
     const requestedHeight = height ?? sizes.previewHeight;
@@ -109,9 +129,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     const availableHeight = appHeightRef.current - bottomHeight - minMiddleHeight;
     const upperBound = Math.max(minPreviewHeight, Math.min(maxPreviewHeight, availableHeight));
     topHeightRef.current = Math.min(upperBound, Math.max(minPreviewHeight, requestedHeight));
-    // A wrapped tip can push the arrows below the saved height. Let the
-    // block grow temporarily without saving the extra space as a preference.
-    topBlock.current.style.minHeight = topHeightRef.current + "px";
+    applyTopHeight();
     resizeTextArea(!!height);
   };
 
@@ -152,23 +170,28 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     setBottomSize();
   };
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     window.addEventListener("resize", setAppSize);
     setAppSize();
 
     // Tips can appear or close without a window resize.
     let observer;
     if (topBlock.current && typeof ResizeObserver === "function") {
-      observer = new ResizeObserver(() => {
-        if (!draggingRef.current && !topDraggingRef.current) setBottomSize();
+      const actions = previewSized && topBlock.current.querySelector(".preview-top");
+      observer = new ResizeObserver((entries) => {
+        if (draggingRef.current || topDraggingRef.current) return;
+        if (actions && entries.some(entry => entry.target === actions)) applyTopHeight();
+        setBottomSize();
       });
       observer.observe(topBlock.current);
+      if (actions) observer.observe(actions);
     }
     return () => {
       if (observer) observer.disconnect();
       window.removeEventListener("resize", setAppSize);
     };
-  }, [previewMounted, previewSized, textShown, stylesShown, sizes.previewHeight]);
+  }, [previewMounted, previewSized, textShown, stylesShown, sizes.previewHeight,
+    context.state.textShapeRPerformanceTipVisible, hosts.actions]);
 
   // Global interface scale (zoom keeps layout math in CSS pixels)
   React.useEffect(() => {
