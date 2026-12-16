@@ -72,9 +72,12 @@ const QuickDialog = ({ dialog, close, submit }) => {
                 </select>
                 <div className="quick-formats">
                   {["psd", "jpg", "png"].map((format) => (
-                    <label key={format}><input type="checkbox" checked={formats.includes(format)}
-                      onChange={(e) => setFormats(e.target.checked ? formats.concat(format) : formats.filter((f) => f !== format))} />
-                      {format.toUpperCase()}</label>
+                    <label key={format} className="topcoat-checkbox">
+                      <input type="checkbox" checked={formats.includes(format)}
+                        onChange={(e) => setFormats(e.target.checked ? formats.concat(format) : formats.filter((f) => f !== format))} />
+                      <span className="topcoat-checkbox__checkmark" aria-hidden="true" />
+                      {format.toUpperCase()}
+                    </label>
                   ))}
                 </div>
                 {formats.includes("jpg") && <label>{locale.quickQuality} · {quality}

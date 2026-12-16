@@ -58,6 +58,25 @@ const body = xml('body', [
 ]);
 assert.strictEqual(wordScript(body, true), '**Un** deux\ntrois\nSuite');
 assert.strictEqual(wordScript(body, false), 'Un deux\ntrois\nSuite');
+
+// Topcoat hides the native checkbox. Its visible mark must immediately follow it.
+{
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const loadUi = require('./helpers/loadAppModule')({
+    '../utils': { locale: { studioAllDocuments: 'All ({count})' } },
+    '../openInStudio': {},
+    'react-dom': { createPortal: (element) => element },
+  });
+  const { QuickDialog } = loadUi('app_src/components/quickActions.jsx', 'export { QuickDialog };');
+  global.document = { body: {} };
+  const html = renderToStaticMarkup(React.createElement(QuickDialog, { dialog: { docs: [{}], pages: [] } }));
+  delete global.document;
+  const boxes = [...html.matchAll(/<input type="checkbox"([^>]*)><span class="topcoat-checkbox__checkmark"[^>]*><\/span>(PSD|JPG|PNG)/g)];
+  assert.deepStrictEqual(boxes.map(([, attrs, format]) => [format, attrs.includes('checked')]),
+    [['PSD', true], ['JPG', false], ['PNG', false]]);
+}
+
 (async () => {
   const actions = [];
   global.window = { cep: { fs: {
