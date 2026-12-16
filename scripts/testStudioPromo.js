@@ -139,6 +139,7 @@ for (const variant of ["B", "D"]) {
   assert.ok(html.includes(locale["studioPromoHeadline" + variant]));
   assert.ok(html.includes(locale["studioPromoPitch" + variant]));
   assert.strictEqual(html.includes("studio-promo-challenge"), variant === "D");
+  assert.ok(html.includes("<span>Linux</span>"), "Studio lists Linux in variant " + variant);
   const actions = tree.props.children.find(child => child.props.className.includes("studio-promo-actions"));
   const [primary, secondary] = actions.props.children;
   assert.ok(primary.props.className.includes("--cta"));

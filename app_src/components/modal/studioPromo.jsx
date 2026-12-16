@@ -106,6 +106,7 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                         <span><FiGlobe size={11} /> {locale.studioPromoBrowser}</span>
                         <span>Windows</span>
                         <span>macOS</span>
+                        <span>Linux</span>
                     </div>
                 </div>
                 {variant === 'D' && <p className="studio-promo-challenge">{locale.studioPromoChallengeD}</p>}
