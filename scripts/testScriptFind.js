@@ -163,7 +163,14 @@ assert.strictEqual(scrollTopToReveal(1000, 400, 0, 300), 1000, "taller than the 
 const key = (props) => Object.assign({ key: "f", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }, props);
 assert.strictEqual(isFindShortcut(key({ ctrlKey: true }), false), true, "Ctrl+F on Windows");
 assert.strictEqual(isFindShortcut(key({ metaKey: true }), true), true, "Cmd+F on macOS");
-assert.strictEqual(isFindShortcut(key({ ctrlKey: true }), true), false, "Ctrl+F moves the caret on macOS");
+assert.strictEqual(isFindShortcut(key({ ctrlKey: true }), true, false), false, "Ctrl+F moves the caret in Studio on Mac");
+assert.strictEqual(isFindShortcut(key({ ctrlKey: true }), true, true), true, "Ctrl+F in Photoshop on Mac");
+assert.strictEqual(isFindShortcut(key({ metaKey: true }), true, true), true, "Cmd+F when forwarded by Photoshop");
+assert.strictEqual(isFindShortcut(key({ ctrlKey: true, metaKey: true }), true, true), false);
+assert.strictEqual(isFindShortcut(key({ ctrlKey: true, isComposing: true }), true, true), false);
+assert.deepStrictEqual(find.findShortcutKeys(true, true), ["CTRL", "F"]);
+assert.deepStrictEqual(find.findShortcutKeys(true, false), ["WIN", "F"]);
+assert.deepStrictEqual(find.findGoToKeys(true), ["WIN", "ENTER"]);
 assert.strictEqual(isFindShortcut(key({ metaKey: true }), false), false);
 assert.strictEqual(isFindShortcut(key({ ctrlKey: true, key: "F" }), false), true, "Caps Lock");
 assert.strictEqual(isFindShortcut(key({ ctrlKey: true, shiftKey: true }), false), false);
@@ -211,6 +218,14 @@ assert.strictEqual(findFieldAction({ keyCode: 13 }, false), "next", "no event.ke
   assert.ok(!isInScript(null));
 
   const press = (target, props) => Object.assign({ key: "f", ctrlKey: true, target, defaultPrevented: false }, props);
+  for (const host of [{ typerUXP: {} }, { __adobe_cep__: {} }]) {
+    global.window = host;
+    assert.ok(isScriptFindKey(press(textArea), doc, false, true));
+    assert.ok(!isScriptFindKey(press(style), doc, true, true));
+    global.window.__typerWeb = {};
+    assert.ok(!isScriptFindKey(press(textArea), doc, false, true));
+    delete global.window;
+  }
   assert.ok(isScriptFindKey(press(textArea), doc, false, false), "in the script's field");
   assert.ok(isScriptFindKey(press(findInput), doc, false, false), "in the find bar");
   assert.ok(!isScriptFindKey(press(style), doc, true, false), "in the styles: Studio's search");

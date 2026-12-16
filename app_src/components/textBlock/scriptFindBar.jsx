@@ -3,15 +3,12 @@ import PropTypes from "prop-types";
 import { FiChevronDown, FiChevronUp, FiTarget, FiX } from "react-icons/fi";
 
 import { locale } from "../../utils";
-import { findFieldAction, findHint, findShortcutKeys, formatMatchCount, isFindShortcut } from "../../scriptFind";
+import { findFieldAction, findGoToKeys, findHint, findShortcutKeys, formatMatchCount, isFindShortcut } from "../../scriptFind";
 
 // Long scripts look again a moment after the last key typed rather than at
 // each one: the field itself always follows the keys at once
 const QUERY_DELAY_LINES = 1500;
 const QUERY_DELAY_MS = 90;
-
-// Ctrl, Cmd on macOS
-const COMMAND = findShortcutKeys()[0];
 
 // Mouse down on a button keeps the focus in the field: typing goes on there
 const keepFocus = (event) => event.preventDefault();
@@ -126,7 +123,7 @@ const ScriptFindBar = React.memo(function ScriptFindBar({ query, count, index, l
       <button
         type="button"
         className="script-find-button"
-        title={findHint(locale.scriptFindGoTo || "Make the found line the current line", [COMMAND, "ENTER"])}
+        title={findHint(locale.scriptFindGoTo || "Make the found line the current line", findGoToKeys())}
         aria-label={locale.scriptFindGoTo || "Make the found line the current line"}
         disabled={!count}
         onMouseDown={keepFocus}

@@ -5,7 +5,7 @@
 - Pasting, centering text and applying styles are faster, especially in the Legacy (CEP) panel. Editing a line in a long script no longer requires reading the whole script again.
 - Right-click **Paste** to split a text layer into words or letters. Right-click **Center** to harmonize text sizes in a selection, on a page or across an imported chapter. Changed pages stay open for review.
 - Right-click **TextShapeR** to edit line breaks, **Auto clean** to fill a selection with black or white, or the folder button to save PSD, JPG or PNG copies in bulk.
-- Right-click a tab to import a Word (.docx) or plain text (.txt) script. Search it with **Ctrl+F** (**Cmd+F** on Mac). Enter and Shift+Enter move through matches without changing the line to paste.
+- Right-click a tab to import a Word (.docx) or plain text (.txt) script. Search it with **Ctrl+F** in Photoshop, including on Mac, where Photoshop uses **Cmd+F** for its own search. Enter and Shift+Enter move through matches without changing the line to paste.
 - Smart Paste fits Chinese and Japanese text, including vertical columns. A selection drawn by hand keeps the style’s size.
 
 ## 3.0.5

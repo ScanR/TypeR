@@ -1,4 +1,4 @@
-// Find in the script (Ctrl+F, Cmd+F on macOS): what the find bar matches in
+// Find in the script: what the find bar matches in
 // the lines of the script (components/textBlock/textBlock.jsx).
 // Case and accents are ignored, and so are the forms of a character a script
 // writes either way: "oeuvre" finds "Œuvre", "l'homme" finds "l’homme", a
@@ -422,18 +422,23 @@ export const textPlace = (text, offset) => {
   return { line, start: end - lineStart };
 };
 
-// The key that opens the find bar: Ctrl+F, Cmd+F on macOS (Ctrl+F moves the
-// caret there). The letter's place on the keyboard counts when the layout
-// types no Latin letter (Cyrillic, Greek…).
-export const isFindShortcut = (event, mac = IS_MAC) => {
-  if (!event || event.altKey || event.shiftKey) return false;
-  if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return false;
+// Photoshop can take Cmd+F for its own search before the panel sees it.
+// Offer Ctrl+F in both Photoshop panels. In Studio on Mac it moves the caret.
+const inPhotoshop = () => typeof window !== "undefined" && !window.__typerWeb && !!(window.typerUXP || window.__adobe_cep__);
+
+export const isFindShortcut = (event, mac = IS_MAC, photoshop = inPhotoshop()) => {
+  if (!event || event.altKey || event.shiftKey || event.isComposing || event.keyCode === 229) return false;
+  const commandF = mac && event.metaKey && !event.ctrlKey;
+  const controlF = (!mac || photoshop) && event.ctrlKey && !event.metaKey;
+  if (!commandF && !controlF) return false;
+  // Use the physical key for layouts without Latin letters.
   const key = typeof event.key === "string" ? event.key : "";
   if (key.length === 1 && /[a-z]/i.test(key)) return key.toLowerCase() === "f";
   return event.code === "KeyF" || event.keyCode === 70;
 };
 
-export const findShortcutKeys = (mac = IS_MAC) => (mac ? ["WIN", "F"] : ["CTRL", "F"]);
+export const findShortcutKeys = (mac = IS_MAC, photoshop = inPhotoshop()) => (mac && !photoshop ? ["WIN", "F"] : ["CTRL", "F"]);
+export const findGoToKeys = (mac = IS_MAC) => [mac ? "WIN" : "CTRL", "ENTER"];
 
 // A tooltip with its shortcut, written as the panel writes the others
 // (shortcutCommands.js, which reaches Photoshop and is not needed here)

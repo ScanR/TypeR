@@ -687,7 +687,7 @@ const TextBlock = React.memo(function TextBlock() {
 
   React.useEffect(() => onScriptFindRequest(openFind), [openFind]);
 
-  // Ctrl+F (Cmd+F on macOS) in the script: its field, the find bar, the
+  // Find in the script: its field, the find bar, the
   // script's tabs, or nothing focused after a click there (a line's buttons).
   // Elsewhere the key is left alone: TypeR Studio's Ctrl+F looks for a tool.
   // Listened to in the document the script is shown in (panelParts.js).
