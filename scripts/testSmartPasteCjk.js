@@ -231,9 +231,15 @@ const NO_START = "、。，．：；？！…」』）";
 
   // A horizontal style where new text is vertical (TypeR Studio's Type tool)
   const tool = await paste(ZH, [800, 1200, 110, 150], styleOf(30, "horizontal"), { vertical: true });
-  assert.strictEqual(tool.orientation, "vertical");
+  assert.strictEqual(tool.orientation, "horizontal");
+  assert.strictEqual(tool.alignment, "center");
+
+  const inherited = styleOf(30, "horizontal");
+  delete inherited.textProps.layerText.orientation;
+  const fallback = await paste(ZH, [800, 1200, 110, 150], inherited, { vertical: true });
+  assert.strictEqual(fallback.orientation, "vertical");
   // Centred for horizontal lines: its columns are set from the top
-  assert.strictEqual(tool.alignment, "left");
+  assert.strictEqual(fallback.alignment, "left");
 
   // A wide bubble takes more, shorter columns than a tall one
   const wide = await paste(ZH, [800, 1200, 220, 90], styleOf(30, "vertical", "left"));

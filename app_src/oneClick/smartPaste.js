@@ -251,7 +251,7 @@ const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
       style,
       direction: settings.direction,
       padding: settings.padding || 0,
-      vertical: isVerticalStyle(style) || input.vertical === true,
+      vertical: isVerticalStyle(style) || (style.textProps.layerText.orientation !== "horizontal" && input.vertical === true),
       // A style that is not vertical itself (new text is, where it is pasted)
       // is centred for horizontal lines: its columns are set from the top
       anchor: isVerticalStyle(style) ? columnAnchor(style) : "start",
