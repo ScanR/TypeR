@@ -61,50 +61,13 @@ assert.deepStrictEqual(
 
 console.log("Studio promo tests passed");
 
-const profile = {};
-const { canStartStudioPromo, waitForStudioPromo } = require("./helpers/loadAppModule")({
-  "./utils": { readStorage: key => profile[key], writeToStorage: values => Object.assign(profile, values) },
-})("app_src/studioPromoStartup.js");
-assert.strictEqual(canStartStudioPromo(true, false), true, "existing user without a launch counter");
-assert.strictEqual(canStartStudioPromo(true, true), false, "skip the whole What's New session");
-assert.strictEqual(canStartStudioPromo(true, false), true, "next launch after What's New");
-assert.strictEqual(canStartStudioPromo(false, true), false, "walkthrough");
-assert.strictEqual(canStartStudioPromo(true, false), false, "second launch");
-assert.strictEqual(canStartStudioPromo(true, false), true, "third launch");
-profile.studioPromoOff = true;
-assert.strictEqual(canStartStudioPromo(true, false), false);
-
-// Collapsing the panel or opening a modal cancels the entire countdown.
-const originalTimers = { setTimeout, clearTimeout };
-let visibility, timer, views = 0;
-global.document = {
-  hidden: true,
-  addEventListener(name, fn) { assert.strictEqual(name, "visibilitychange"); visibility = fn; },
-  removeEventListener(name, fn) { assert.strictEqual(fn, visibility); visibility = null; },
-};
-global.setTimeout = (fn, delay) => { assert.strictEqual(delay, 5000); timer = fn; return fn; };
-global.clearTimeout = id => { if (id === timer) timer = null; };
-try {
-  const cancel = waitForStudioPromo(() => views++);
-  assert.ok(!timer);
-  document.hidden = false;
-  visibility();
-  assert.ok(timer);
-  document.hidden = true;
-  visibility();
-  assert.ok(!timer);
-  document.hidden = false;
-  visibility();
-  cancel();
-  assert.ok(!timer && !visibility);
-  waitForStudioPromo(() => views++);
-  timer();
-  assert.strictEqual(views, 1);
-  assert.ok(!visibility);
-} finally {
-  Object.assign(global, originalTimers);
-  delete global.document;
-}
+const { studioPromoDelay, waitForStudioPromo } = require("./helpers/loadAppModule")()("app_src/studioPromoStartup.js");
+assert.strictEqual(studioPromoDelay(false, true), 30000, "a new profile has not seen What's New yet");
+assert.strictEqual(studioPromoDelay(false, false), 30000);
+assert.strictEqual(studioPromoDelay(true, true), null, "skip the whole What's New session");
+assert.strictEqual(studioPromoDelay(true, false), 5000, "including the second launch");
+assert.strictEqual(studioPromoDelay(true, false, true), null, "opted out");
+assert.strictEqual(studioPromoDelay(false, true, true), null, "opted out on another profile");
 
 const campaign = (enabled, id = 2) => parseStudioPromo({ studioPromo: {
   enabled: true, id: 1, experiment: { enabled, id },
@@ -207,3 +170,59 @@ for (const mode of ["B", "D", "manual"]) {
   delete global.document;
 }
 console.log("Studio B/D campaign tests passed");
+
+// Count only uninterrupted visible time, including when a slow campaign
+// request finishes after the timer or after another modal has opened.
+(async () => {
+  const originalTimers = { setTimeout, clearTimeout };
+  let visibility, timer;
+  const views = [];
+  const show = data => views.push(data);
+  global.document = {
+    hidden: true,
+    addEventListener(name, fn) { assert.strictEqual(name, "visibilitychange"); visibility = fn; },
+    removeEventListener(name, fn) { assert.strictEqual(fn, visibility); visibility = null; },
+  };
+  global.setTimeout = (fn, delay) => (timer = { fn, delay });
+  global.clearTimeout = id => { if (id === timer) timer = null; };
+  try {
+    const startup = { delay: studioPromoDelay(false, true), data: Promise.resolve(first) };
+    waitForStudioPromo(startup, show);
+    assert.ok(!timer);
+    document.hidden = false;
+    visibility();
+    assert.strictEqual(timer.delay, 30000);
+    document.hidden = true;
+    visibility();
+    assert.ok(!timer);
+    document.hidden = false;
+    visibility();
+    assert.strictEqual(timer.delay, 30000);
+    await timer.fn();
+    assert.deepStrictEqual(views, [first]);
+    assert.ok(!visibility);
+
+    let resolve;
+    const slow = { delay: studioPromoDelay(true, false), data: new Promise(done => { resolve = done; }) };
+    const cancel = waitForStudioPromo(slow, show);
+    assert.strictEqual(timer.delay, 5000);
+    const pending = timer.fn();
+    cancel();
+    resolve(reminder);
+    await pending;
+    assert.deepStrictEqual(views, [first], "another modal cancelled the pending display");
+    assert.ok(!timer && !visibility);
+
+    waitForStudioPromo(slow, show);
+    await timer.fn();
+    assert.deepStrictEqual(views, [first, reminder]);
+    waitForStudioPromo({ delay: 5000, data: Promise.resolve(null) }, show);
+    await timer.fn();
+    assert.strictEqual(views.length, 2, "no active campaign");
+    assert.ok(!timer && !visibility);
+  } finally {
+    Object.assign(global, originalTimers);
+    delete global.document;
+  }
+  console.log("Studio promo countdown tests passed");
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,34 +1,33 @@
-import { readStorage, writeToStorage } from "./utils";
-import { STUDIO_PROMO_OFF_KEY } from "./studioPromo";
-
-// Existing installations have no pending second launch. The walkthrough
-// already records notFirstTime, so only new users need this one extra bit.
-export const canStartStudioPromo = (knownUser, whatsNewPending) => {
-  if (!knownUser) {
-    writeToStorage({ studioPromoSkipNext: true });
-    return false;
-  }
-  if (readStorage("studioPromoSkipNext") === true) {
-    writeToStorage({ studioPromoSkipNext: false });
-    return false;
-  }
-  return !whatsNewPending && readStorage(STUDIO_PROMO_OFF_KEY) !== true;
+// The walkthrough marks What's New as seen on first launch. Only returning
+// users with a pending What's New tour skip the entire session.
+export const studioPromoDelay = (knownUser, whatsNewPending, off) => {
+  if (off === true) return null;
+  if (!knownUser) return 30000;
+  return whatsNewPending ? null : 5000;
 };
 
-// Count only uninterrupted time with the panel visible. The caller cancels
-// this wait whenever another modal opens.
-export const waitForStudioPromo = (show) => {
+// Load the campaign in parallel with the countdown. Hiding the panel or
+// opening a modal also invalidates a timer still waiting on a slow request.
+export const waitForStudioPromo = ({ delay, data }, show) => {
   let timer;
-  const cancel = () => {
+  const reset = () => {
     clearTimeout(timer);
+    timer = null;
+  };
+  const cancel = () => {
+    reset();
     document.removeEventListener("visibilitychange", restart);
   };
   const restart = () => {
-    clearTimeout(timer);
-    if (!document.hidden) timer = setTimeout(() => {
+    reset();
+    if (document.hidden) return;
+    timer = setTimeout(async () => {
+      const current = timer;
+      const promo = await data;
+      if (current !== timer || document.hidden) return;
       cancel();
-      show();
-    }, 5000);
+      if (promo) show(promo);
+    }, delay);
   };
   document.addEventListener("visibilitychange", restart);
   restart();

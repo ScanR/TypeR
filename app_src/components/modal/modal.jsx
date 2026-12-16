@@ -7,7 +7,7 @@ import {getWhatsNewDock, isTourModal, restoreTourTuning, whatsNewSession} from '
 import {getGuideStyle} from '../../whatsNewGuide';
 import {fetchBody} from '../../network';
 import {isStudioInstalled} from '../../openInStudio';
-import {canStartStudioPromo, waitForStudioPromo} from '../../studioPromoStartup';
+import {studioPromoDelay, waitForStudioPromo} from '../../studioPromoStartup';
 import {prepareStudioExperiment} from '../../studioPromoExperiment';
 import {
     STUDIO_PROMO_OFF_KEY,
@@ -182,7 +182,7 @@ const Modal = React.memo(function Modal() {
     }, []);
 
     // Decide once on mount, before the walkthrough updates the user's state.
-    const [studioPromo, setStudioPromo] = React.useState(null);
+    const promoStartup = React.useRef(null);
     const promoOpened = React.useRef(false);
     React.useEffect(() => {
         if (isInsideStudio()) return undefined;
@@ -192,14 +192,18 @@ const Modal = React.memo(function Modal() {
         } catch (error) {}
         // Test mode shows it whatever the site and what was answered before
         if (testConfig && testConfig.forceStudioPromo) {
-            setStudioPromo({test: true, variant: testConfig.forceStudioPromo === 'D' ? 'D' : 'B'});
+            promoStartup.current = {
+                delay: 5000,
+                data: {test: true, variant: testConfig.forceStudioPromo === 'D' ? 'D' : 'B'},
+            };
             return undefined;
         }
         const whatsNewPending = context.state.whatsNewSeen !== config.whatsNewVersion;
-        if (!canStartStudioPromo(context.state.notFirstTime, whatsNewPending)) return undefined;
+        const delay = studioPromoDelay(context.state.notFirstTime, whatsNewPending, readStorage(STUDIO_PROMO_OFF_KEY));
+        if (delay === null) return undefined;
         let active = true;
-        fetchBody(STUDIO_PROMO_URL, {}, 'json', 10000).then(async (data) => {
-            const promo = parseStudioPromo(data);
+        const data = fetchBody(STUDIO_PROMO_URL, {}, 'json', 10000).then(async (response) => {
+            const promo = parseStudioPromo(response);
             if (!active || promoOpened.current || !promo) return;
             if (!promo.experiment && !shouldShowStudioPromo({
                 promo,
@@ -210,27 +214,29 @@ const Modal = React.memo(function Modal() {
             if (await isStudioInstalled() || !active || promoOpened.current) return;
             if (promo.experiment) {
                 const experiment = prepareStudioExperiment(promo);
-                if (experiment) setStudioPromo({experiment, variant: experiment.variant});
-                return;
+                return experiment && {experiment, variant: experiment.variant};
             }
-            setStudioPromo({promo});
+            return {promo};
         }).catch(() => {
             // Offline or no switch on the site: nothing to show
         });
+        promoStartup.current = {delay, data};
         return () => {
             active = false;
+            promoStartup.current = null;
         };
     }, []);
     React.useEffect(() => {
         // A manual visit from the footer also consumes this startup's slot.
         if (modalType === 'studioPromo') promoOpened.current = true;
-        if (!studioPromo || promoOpened.current || modalType || whatsNewSession.active) return undefined;
-        return waitForStudioPromo(() => {
+        if (!promoStartup.current || promoOpened.current || modalType || whatsNewSession.active) return undefined;
+        if (!context.state.notFirstTime) return undefined;
+        return waitForStudioPromo(promoStartup.current, (data) => {
             if (whatsNewSession.active || context.getState().modalType) return;
-            context.dispatch({type: 'setModal', modal: 'studioPromo', data: studioPromo});
-            setStudioPromo(null);
+            promoOpened.current = true;
+            context.dispatch({type: 'setModal', modal: 'studioPromo', data});
         });
-    }, [studioPromo, modalType]);
+    }, [context.state.notFirstTime, modalType]);
 
     // A window opened from a tour hands back to it on close
     React.useEffect(() => {

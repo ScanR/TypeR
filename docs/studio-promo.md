@@ -27,7 +27,9 @@ Le choix 50/50 et la réponse sont conservés dans le fichier local `storage_stu
 
 ## Quand la présentation apparaît
 
-L’annonce automatique est possible à partir du troisième lancement pour les nouveaux utilisateurs. Les utilisateurs existants qui voient les nouveautés au démarrage doivent rouvrir le panneau avant de voir la pub. Le panneau doit rester visible cinq secondes sans autre fenêtre ouverte. Fermer ou reporter autorise un seul rappel après sept jours. La présentation automatique est désactivée dans Studio, quand Studio est installé ou quand l’utilisateur a coché « Ne plus afficher ».
+Au premier lancement, le délai de 30 secondes commence quand l’utilisateur termine ou ferme le tutoriel. Aux lancements suivants, il est de 5 secondes dès l’ouverture du panneau. Si « Nouveautés » s’ouvre automatiquement après une mise à jour, aucune annonce automatique ne s’affiche pendant ce lancement.
+
+Le panneau doit rester visible sans autre fenêtre de TypeR ouverte pendant toute la durée du délai. Masquer le panneau ou ouvrir une fenêtre relance le décompte à zéro au retour. Fermer ou reporter autorise un seul rappel après sept jours. La présentation automatique est désactivée dans Studio, quand Studio est installé ou quand l’utilisateur a coché « Ne plus afficher ».
 
 Sans Studio, le bouton « Découvrir Studio » du bas rouvre la présentation même hors ligne. Sous 400 px, seul le logo reste visible. Le point bleu disparaît au premier clic. L’ouverture manuelle reprend la variante attribuée ou affiche D par défaut. Elle annule l’affichage automatique pour ce lancement. Ses vues et ses clics sont exclus des statistiques et ne changent pas le rappel. Une fois Studio installé, le bouton sert à y ouvrir les pages Photoshop.
 
