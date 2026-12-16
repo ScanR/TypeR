@@ -107,14 +107,15 @@ export const buildSmartPasteRequest = (state, trigger, options = {}) => {
   const rules = refontRulesFor(state);
   // The first line takes the selected style. The next ones take their script
   // prefix, a "//" continuation the style of the line before it, any other
-  // line the selected style: the style a line was pasted with earlier (an
-  // undone paste, a page done again) never comes back.
+  // line the default style if set, as when advancing one line at a time.
+  // Ignore styles recorded by earlier pastes.
+  const defaultStyle = state.defaultStyleId && (state.styles || []).find((style) => style.id === state.defaultStyleId);
   let previous = null;
   const lines = picked.map((entry, i) => {
     const continued = i > 0 && /^\/\//.test(entry.line.stylePrefix || "");
     const source = i === 0
       ? options.style || state.currentStyle
-      : (continued ? previous.source : entry.line.style || state.currentStyle);
+      : (continued ? previous.source : entry.line.style || defaultStyle || state.currentStyle);
     const styleLocked = continued ? previous.styleLocked : !!entry.line.style;
     previous = { source, styleLocked };
     const parsed = applyRefont(buildRichTextPayload(entry.line.text), rules);

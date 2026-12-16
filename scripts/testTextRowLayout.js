@@ -80,6 +80,19 @@ assert.deepStrictEqual(shifted.heights, [17, 17, 34, 34, 17]);
 assert.strictEqual(mirror.reads, 0, "inserting a line must reuse cached heights of shifted lines");
 assert.strictEqual(mirror.writes, 0);
 
+// An edit that leaves wrapping unchanged reuses the geometry, even for
+// newly measured text. Later edits must see the new content and the cache.
+const sameWrap = measureRows(mirror, ["", "c", "y".repeat(15), long, "b"], shifted);
+assert.strictEqual(sameWrap.heightByText, shifted.heightByText);
+assert.strictEqual(sameWrap.heights, shifted.heights);
+assert.strictEqual(sameWrap.offsets, shifted.offsets);
+assert.strictEqual(sameWrap.rawTexts[1], "c");
+assert.strictEqual(shifted.rawTexts[1], "a");
+const changedWrap = measureRows(mirror, ["", long, "y".repeat(15), long, "b"], sameWrap);
+assert.notStrictEqual(changedWrap.offsets, sameWrap.offsets);
+assert.strictEqual(changedWrap.total, sameWrap.total + 17);
+assert.strictEqual(sameWrap.heights[1], 17);
+
 // Lines added and removed
 const added = measureRows(mirror, ["a", long, long, "b", long], edited);
 assert.deepStrictEqual(added.heights, [17, 34, 34, 17, 34]);

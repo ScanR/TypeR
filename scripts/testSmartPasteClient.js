@@ -143,6 +143,12 @@ const baseState = () => ({
   }, null).request.lines;
   assert.deepStrictEqual(continued.map((entry) => entry.style.id), ["r", "s", "s"], "a // line follows the line before it");
   assert.deepStrictEqual(continued.map((entry) => entry.styleLocked), [false, true, true]);
+  const withDefault = client.buildSmartPasteRequest({
+    ...state, currentLineIndex: 0, currentStyle: shout, defaultStyleId: regular.id,
+    lines: [line(0, "Boom", { style: shout }), line(1, "Deux"), line(2, "// Suite", { stylePrefix: "//" })],
+  }, null).request.lines;
+  assert.deepStrictEqual(withDefault.map((entry) => entry.style.id), ["s", "r", "r"], "an untagged bubble and its continuation take the default");
+  assert.deepStrictEqual(withDefault.map((entry) => entry.styleLocked), [true, false, false]);
   const refont = client.buildSmartPasteRequest({ ...state, lines: [line(0, "Il dit «non»")], currentLineIndex: 0 }, null).request.lines[0];
   assert.strictEqual(refont.text, "Il dit non");
   assert.strictEqual(refont.richTextRuns[1].textStyle.fontPostScriptName, "Fontn", "refont takes the rule style's font");

@@ -180,7 +180,7 @@ const applyAutoTabNames = (tabs, { label, ...options }) => {
   const lookupOptions = {
     ...options,
     ignorePrefixLookup: buildPrefixLookup(options.ignorePrefixes),
-    stylePrefixLookup: buildPrefixLookup(options.stylePrefixes),
+    stylePrefixLookup: options.stylePrefixLookup || buildPrefixLookup(options.stylePrefixes),
   };
   let changed = false;
   const named = tabs.map((tab) => {
@@ -202,4 +202,4 @@ const applyAutoTabNames = (tabs, { label, ...options }) => {
   return changed ? named : tabs;
 };
 
-export { applyAutoTabNames, getAutoTabName, getNextDefaultTabName };
+export { applyAutoTabNames, buildPrefixLookup, getAutoTabName, getNextDefaultTabName };

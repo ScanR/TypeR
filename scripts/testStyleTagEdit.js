@@ -34,4 +34,18 @@ assert.strictEqual(state.currentStyleId, 'main', 'typing in the line keeps the s
 state = reducer(state, { type: 'setText', text: 'SFX: One\nSFX: Hello there\nThree' });
 assert.strictEqual(state.currentStyleId, 'main');
 
+// Overlapping marks: keep the full match and use style order only for ties.
+const bubble = style('bubble', ['b', 'B']);
+const thought = style('thought', ['bp', 'Bp', 'BP']);
+const duplicate = style('duplicate', ['bp']);
+for (const styles of [[bubble, thought, duplicate], [thought, bubble, duplicate]]) {
+  const { lines } = reducer({ ...initial, styles }, { type: 'setText', text: 'bp …?\nBp Hello\nBP Hi\nb No' });
+  assert.deepStrictEqual(lines.map(line => [line.style.id, line.stylePrefix, line.text]), [
+    ['thought', 'bp', '…?'],
+    ['thought', 'Bp', 'Hello'],
+    ['thought', 'BP', 'Hi'],
+    ['bubble', 'b', 'No'],
+  ]);
+}
+
 console.log('style tag edit tests passed');

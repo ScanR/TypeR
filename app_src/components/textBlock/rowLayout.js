@@ -64,8 +64,11 @@ export const measureRows = (mirror, rawTexts, previous) => {
   const sameMetrics = !!previous && previous.key === key;
   const pitch = sameMetrics ? previous.pitch : measurePitch(mirror);
   const nodeTexts = previous && previous.nodeTexts ? previous.nodeTexts.slice(0, count) : new Array(count);
-  const heightByText = sameMetrics && previous.heightByText ? new Map(previous.heightByText) : new Map();
+  // The cache belongs to the mirror. Share it across edits at the same
+  // metrics, keeping each rendered layout's heights and offsets immutable.
+  const heightByText = sameMetrics && previous.heightByText ? previous.heightByText : new Map();
   const heights = new Array(count);
+  let unchanged = sameMetrics && count === previous.heights.length;
   const toMeasure = [];
   const toMeasureTexts = new Map();
 
@@ -77,6 +80,7 @@ export const measureRows = (mirror, rawTexts, previous) => {
     }
     if (heightByText.has(text)) {
       heights[i] = heightByText.get(text);
+      if (unchanged && heights[i] !== previous.heights[i]) unchanged = false;
       continue;
     }
     if (toMeasureTexts.has(text)) {
@@ -99,7 +103,9 @@ export const measureRows = (mirror, rawTexts, previous) => {
     heightByText.set(text, h);
     const indices = toMeasureTexts.get(text);
     for (let k = 0; k < indices.length; k++) {
-      heights[indices[k]] = h;
+      const index = indices[k];
+      heights[index] = h;
+      if (unchanged && h !== previous.heights[index]) unchanged = false;
     }
   }
 
@@ -111,6 +117,9 @@ export const measureRows = (mirror, rawTexts, previous) => {
     trimmed.forEach((h, t) => heightByText.set(t, h));
   }
 
+  // Most edits leave the line wrapping alone. Keep the geometry that is
+  // already on screen, even though the mirror and its text have changed.
+  if (unchanged) return { ...previous, rawTexts, nodeTexts, heightByText };
   const offsets = new Array(count + 1);
   offsets[0] = 0;
   for (let i = 0; i < count; i++) offsets[i + 1] = offsets[i] + heights[i];
@@ -119,5 +128,5 @@ export const measureRows = (mirror, rawTexts, previous) => {
 
 export const sameRowHeights = (a, b) => {
   if (!a || !b || a.heights.length !== b.heights.length) return false;
-  return a.heights.every((height, i) => height === b.heights[i]);
+  return a.heights === b.heights || a.heights.every((height, i) => height === b.heights[i]);
 };

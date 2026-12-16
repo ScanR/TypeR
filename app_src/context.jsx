@@ -21,7 +21,7 @@ import { useUxpPlatformPackage } from "./uxpPlatformPackage";
 import { useStudioScript, useStudioPage } from "./studioScript";
 import { useAutoCollapseGuard } from "./autoCollapse";
 import { TAB_FIELDS, createTab, migrateTabStorage, moveTab } from "./tabStorage";
-import { applyAutoTabNames, getNextDefaultTabName } from "./tabNames";
+import { applyAutoTabNames, buildPrefixLookup, getNextDefaultTabName } from "./tabNames";
 import { getInterfaceDirection, getInterfaceLanguage } from "./interfaceLanguage";
 import { loadTextShapeREngine } from "./textShapeREngineLoader";
 import { normalizeSmartPasteHyphenation } from "./oneClick/hyphenationLanguages";
@@ -140,15 +140,28 @@ const persistedFields = storeFields.filter((field) => !tabFields.includes(field)
 
 // The textarea always reads "\r" as a line break while the rows split on "\n"
 // only: a stray one would put them a row apart for the rest of the script.
-const normalizeLineBreaks = (text) => String(text).replace(/\r\n?/g, "\n");
+const normalizeLineBreaks = (value) => {
+  const text = String(value);
+  return text.indexOf("\r") < 0 ? text : text.replace(/\r\n?/g, "\n");
+};
 
-const getTabNameOptions = (state) => ({
-  label: locale.tabDefaultName || "Tab",
-  ignorePrefixes: state.ignoreLinePrefixes || [],
-  stylePrefixes: (state.styles || []).reduce((prefixes, style) => (
-    style.prefixesDisabled ? prefixes : prefixes.concat(style.prefixes || [])
-  ), []),
-});
+// The style library is immutable between edits. Build its tab-name lookup
+// once, without repeatedly concatenating a growing array on every keystroke.
+const tabPrefixLookups = new WeakMap();
+const getTabNameOptions = (state) => {
+  const styles = state.styles || [];
+  let stylePrefixLookup = tabPrefixLookups.get(styles);
+  if (!stylePrefixLookup) {
+    const prefixes = [];
+    for (const style of styles) {
+      if (style.prefixesDisabled) continue;
+      for (const prefix of style.prefixes || []) prefixes.push(prefix);
+    }
+    stylePrefixLookup = buildPrefixLookup(prefixes);
+    tabPrefixLookups.set(styles, stylePrefixLookup);
+  }
+  return { label: locale.tabDefaultName || "Tab", ignorePrefixes: state.ignoreLinePrefixes || [], stylePrefixLookup };
+};
 
 const loadTabIntoState = (state, tab) => {
   state.currentTabId = tab.id;
@@ -235,6 +248,8 @@ const buildPrefixIndex = (prefixes) => {
     if (!index.has(key)) index.set(key, []);
     index.get(key).push(data);
   });
+  // Prefer the longest mark. Older CEP engines may reorder ties in Array.sort.
+  index.forEach((list) => list.sort((a, b) => b.prefix.length - a.prefix.length || a.order - b.order));
   return index;
 };
 
@@ -243,6 +258,79 @@ const findPrefixMatch = (index, text) => {
   const prefixes = index.get(text[0]);
   if (!prefixes) return null;
   return prefixes.find((data) => text.startsWith(data.prefix)) || null;
+};
+
+// Key by the exact parsed rows so a bulk update or a recorded paste cannot
+// accidentally reuse an earlier script's prefixes or used styles.
+const lineParsers = new WeakMap();
+
+const parseScriptLine = (parser, rawText, rawIndex, previousStyle) => {
+  const { stylePrefixIndex, ignoreLinePrefixes, ignoreTagsRegex, usedLineStyles, stylesById } = parser;
+  let ignorePrefix = "";
+  for (let p = 0; p < ignoreLinePrefixes.length; p++) {
+    if (rawText.startsWith(ignoreLinePrefixes[p])) {
+      ignorePrefix = ignoreLinePrefixes[p];
+      break;
+    }
+  }
+  const hasStylePrefix = findPrefixMatch(stylePrefixIndex, rawText);
+
+  let stylePrefix = "";
+  let style = null;
+
+  if (rawText.startsWith("//")) {
+    stylePrefix = rawText.startsWith("//:") ? "//:" : "//";
+    style = previousStyle;
+  } else if (hasStylePrefix) {
+    stylePrefix = hasStylePrefix.prefix;
+    style = hasStylePrefix.style;
+  }
+  const usedEntry = usedLineStyles[rawIndex];
+  const usedStyle = usedEntry && usedEntry.rawText === rawText ? (stylesById.get(usedEntry.styleId) || null) : null;
+
+  let text = rawText;
+  if (ignorePrefix) text = text.replace(ignorePrefix, "");
+  if (stylePrefix) text = text.replace(stylePrefix, "");
+  if (ignoreTagsRegex) {
+    ignoreTagsRegex.lastIndex = 0;
+    text = text.replace(ignoreTagsRegex, "");
+  }
+  text = text.trim();
+  const isPage = parsePageMarker(rawText);
+  const ignore = !!ignorePrefix || !text || isPage;
+  return { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, isPage, index: 0, text };
+};
+
+// The caret is only a hint. Verify both sides of the edit, including the
+// original line boundaries, before skipping a full parse (paste, undo, IME).
+const editScriptLine = (state, text, caret) => {
+  const parser = lineParsers.get(state.lines);
+  if (!parser || parser.styleId !== state.currentStyleId || parser.usedLineStyles !== state.usedLineStyles) return null;
+  if (!Number.isInteger(caret)) return null;
+  if (!text || caret < 0 || caret > text.length) return null;
+  const start = caret ? text.lastIndexOf("\n", caret - 1) + 1 : 0;
+  const newline = text.indexOf("\n", caret);
+  const end = newline < 0 ? text.length : newline;
+  let offset = 0;
+  let index = 0;
+  while (offset < start && index < state.lines.length) offset += state.lines[index++].rawText.length + 1;
+  const line = state.lines[index];
+  if (!line || offset !== start || line.ignore) return null;
+  const oldEnd = start + line.rawText.length;
+  if (state.text.length - oldEnd !== text.length - end ||
+      state.text.slice(0, start) !== text.slice(0, start) ||
+      state.text.slice(oldEnd) !== text.slice(end)) return null;
+
+  const rawText = text.slice(start, end);
+  if (rawText.startsWith("//") !== line.rawText.startsWith("//")) return null;
+  const edited = parseScriptLine(parser, rawText, index, line.style);
+  if (edited.ignore || edited.style !== line.style || edited.usedStyle !== line.usedStyle) return null;
+  edited.index = line.index;
+  if (line.last) edited.last = true;
+  const lines = state.lines.slice();
+  lines[index] = edited;
+  lineParsers.set(lines, parser);
+  return lines;
 };
 
 const initialState = {
@@ -1620,7 +1708,8 @@ const baseReducer = (state, action) => {
   }
 
   // Phase 2: Prefix building + line parsing (only when relevant fields changed).
-  // Fast O(1) path when a paste only recorded usedLineStyles on 1–3 lines:
+  const editedLines = textChanged && action.type === "setText" && editScriptLine(state, newState.text, action.caret);
+  // When a paste only recorded usedLineStyles on 1–3 lines,
   // update those lines + any following "//" continuation lines without
   // re-splitting and re-parsing the entire script.
   if (incrementalUsedStyleUpdate) {
@@ -1662,6 +1751,8 @@ const baseReducer = (state, action) => {
       }
     }
     if (nextLines) newState.lines = nextLines;
+  } else if (editedLines) {
+    newState.lines = editedLines;
   } else if (needsLineProcessing) {
     const stylePrefixes = [];
     const automaticTagStyles = getAutomaticTagStyles(
@@ -1673,7 +1764,7 @@ const baseReducer = (state, action) => {
       if (style.prefixesDisabled) continue;
       for (const prefix of style.prefixes || []) {
         if (!prefix) continue;
-        stylePrefixes.push({ prefix, style });
+        stylePrefixes.push({ prefix, style, order: stylePrefixes.length });
       }
     }
     const stylePrefixIndex = buildPrefixIndex(stylePrefixes);
@@ -1697,42 +1788,16 @@ const baseReducer = (state, action) => {
     for (let i = 0; i < newState.styles.length; i++) {
       stylesById.set(newState.styles[i].id, newState.styles[i]);
     }
+    const parser = {
+      stylePrefixIndex, ignoreLinePrefixes, ignoreTagsRegex, usedLineStyles, stylesById,
+      styleId: newState.currentStyleId, hasPageMarker: false,
+    };
     const nextLines = new Array(rawLines.length);
     for (let rawIndex = 0; rawIndex < rawLines.length; rawIndex++) {
       const rawText = rawLines[rawIndex];
-      let ignorePrefix = "";
-      for (let p = 0; p < ignoreLinePrefixes.length; p++) {
-        if (rawText.startsWith(ignoreLinePrefixes[p])) {
-          ignorePrefix = ignoreLinePrefixes[p];
-          break;
-        }
-      }
-      const hasStylePrefix = findPrefixMatch(stylePrefixIndex, rawText);
-
-      let stylePrefix = "";
-      let style = null;
-
-      if (rawText.startsWith("//")) {
-        stylePrefix = rawText.startsWith("//:") ? "//:" : "//";
-        style = previousStyle;
-      } else if (hasStylePrefix) {
-        stylePrefix = hasStylePrefix.prefix;
-        style = hasStylePrefix.style;
-      }
-      const usedEntry = usedLineStyles[rawIndex];
-      const usedStyle = usedEntry && usedEntry.rawText === rawText ? (stylesById.get(usedEntry.styleId) || null) : null;
-
-      let text = rawText;
-      if (ignorePrefix) text = text.replace(ignorePrefix, "");
-      if (stylePrefix) text = text.replace(stylePrefix, "");
-      if (ignoreTagsRegex) {
-        ignoreTagsRegex.lastIndex = 0;
-        text = text.replace(ignoreTagsRegex, "");
-      }
-      text = text.trim();
-      const isPage = parsePageMarker(rawText);
+      const line = parseScriptLine(parser, rawText, rawIndex, previousStyle);
+      const { ignore, isPage } = line;
       if (isPage) hasPageMarker = true;
-      const ignore = !!ignorePrefix || !text || isPage;
       if (isPage && hasImages && lastTextLine) lastTextLine.last = true;
       const lineNumberState = getNextLineNumberState({
         linesCounter,
@@ -1741,12 +1806,11 @@ const baseReducer = (state, action) => {
         resetLineCounterOnPage: newState.resetLineCounterOnPage,
       });
       linesCounter = lineNumberState.linesCounter;
-      const index = lineNumberState.index;
-      const line = { rawText, rawIndex, ignorePrefix, stylePrefix, style, usedStyle, ignore, isPage, index, text };
+      line.index = lineNumberState.index;
       if (!line.ignore) lastTextLine = line;
-      if (!line.ignore && (line.usedStyle || line.style)) {
-        previousStyle = line.usedStyle || line.style;
-      }
+      // An untagged line breaks the previous tag's chain. Its // lines
+      // use the normal default or manual selection until it is pasted.
+      if (!line.ignore) previousStyle = line.usedStyle || line.style;
       nextLines[rawIndex] = line;
     }
     // Reuse previous line objects in place when nothing changed so memoized
@@ -1773,10 +1837,14 @@ const baseReducer = (state, action) => {
       }
     }
     newState.lines = nextLines;
-    // A script with page markers but no linked pages: point to the page sync
-    if (action.type === "setText" && !state.seenFeatureTips?.pageSync && !hasImages && hasPageMarker) {
-      Object.assign(newState, showFeatureTip(newState, "pageSync"));
-    }
+    parser.hasPageMarker = hasPageMarker;
+    lineParsers.set(nextLines, parser);
+  }
+
+  // A script with page markers but no linked pages: point to the page sync
+  if (action.type === "setText" && textChanged && !state.seenFeatureTips?.pageSync &&
+      !newState.images.length && lineParsers.get(newState.lines)?.hasPageMarker) {
+    Object.assign(newState, showFeatureTip(newState, "pageSync"));
   }
 
   // Phase 3: Update currentLine (when lines or line index changed)

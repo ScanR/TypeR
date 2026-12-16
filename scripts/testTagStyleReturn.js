@@ -52,6 +52,25 @@ state = reducer(state, { type: 'setCurrentStyleId', id: 'main' });
 ({ seen } = walk(state, 2));
 assert.deepStrictEqual(seen.slice(1), ['sfx', 'other']);
 
+// #128: jumping straight to // must work before any line has been pasted.
+state = script('Hello.\n*BOOM\nQuiet.\n\n// Continued\n//: Again');
+state = reducer(state, { type: 'setDefaultStyleId', id: 'other' });
+state = reducer(state, { type: 'setCurrentLineIndex', index: 4 });
+assert.strictEqual(state.currentStyleId, 'other');
+state = reducer(state, { type: 'nextLine' });
+assert.strictEqual(state.currentStyleId, 'other');
+// A manual paste on the untagged line overrides the default for its continuations.
+state = reducer(state, { type: 'commitLineBatch', entries: [{ lineIndex: 2, styleId: 'shout' }] });
+assert.strictEqual(state.lines[5].style.id, 'shout');
+state = reducer(state, { type: 'setText', text: state.text + '!' });
+assert.strictEqual(state.lines[5].style.id, 'shout');
+
+state = script('Hello.\n*BOOM\nQuiet.\n// Continued');
+for (const expected of ['sfx', 'main', 'main']) {
+  state = reducer(state, { type: 'nextLine' });
+  assert.strictEqual(state.currentStyleId, expected);
+}
+
 // Going back with prevLine over a tag works the same way
 state = walk(script('Hello.\n*BOOM\nWhat was that?'), 2).state;
 state = reducer(state, { type: 'prevLine' });
