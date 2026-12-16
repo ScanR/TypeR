@@ -383,26 +383,33 @@ const createUxpLoader = (overrides = {}) => createLoader({ uxp: {}, ...overrides
 
 const runAsyncChecks = async () => {
   /* ---------------- 3b. UXP setActiveLayerText call-count bound ---------------- */
+  let point = false;
+  const nextEdges = [];
+  let selection = {};
+  const actions = [];
   let batchPlayCalls = 0;
   const mockPs = {
     action: {
       batchPlay(commands) {
         batchPlayCalls++;
+        actions.push(...commands);
         return commands.map((cmd) => {
           if (cmd._obj === "get") {
             const prop = cmd._target[0]._property;
+            if (prop === "selection") return selection;
             if (prop === "layerKind") return { layerKind: 3 };
             if (prop === "resolution") return { resolution: { _unit: "densityUnit", _value: 72 } };
             if (prop === "width") return { width: { _unit: "pixelsUnit", _value: 1200 } };
             if (prop === "height") return { height: { _unit: "pixelsUnit", _value: 1800 } };
             if (prop === "targetLayersIDs") return { targetLayersIDs: [{ _ref: "layer", _id: 10 }] };
             if (prop === "bounds") {
+              const [right, bottom] = nextEdges.shift() || [300, 180];
               return {
                 bounds: {
                   left: { _unit: "pixelsUnit", _value: 100 },
                   top: { _unit: "pixelsUnit", _value: 100 },
-                  right: { _unit: "pixelsUnit", _value: 300 },
-                  bottom: { _unit: "pixelsUnit", _value: 180 },
+                  right: { _unit: "pixelsUnit", _value: right },
+                  bottom: { _unit: "pixelsUnit", _value: bottom },
                 },
               };
             }
@@ -412,7 +419,7 @@ const runAsyncChecks = async () => {
                   _obj: "textLayer",
                   textKey: "Old text",
                   antiAlias: { _enum: "antiAliasType", _value: "antiAliasSmooth" },
-                  textShape: [{ _obj: "textShape", char: { _enum: "char", _value: "box" }, orientation: { _enum: "orientation", _value: "horizontal" }, bounds: { _obj: "rectangle", top: 0, left: 0, bottom: 80, right: 200 } }],
+                  textShape: [{ _obj: "textShape", char: { _enum: "char", _value: point ? "paint" : "box" }, orientation: { _enum: "orientation", _value: "horizontal" }, bounds: { _obj: "rectangle", top: 0, left: 0, bottom: 80, right: 200 } }],
                   textStyleRange: [{ _obj: "textStyleRange", from: 0, to: 8, textStyle: { _obj: "textStyle", fontPostScriptName: "ArialMT", size: { _unit: "pixelsUnit", _value: 24 } } }],
                   paragraphStyleRange: [{ _obj: "paragraphStyleRange", from: 0, to: 8, paragraphStyle: { _obj: "paragraphStyle", alignment: { _enum: "alignmentType", _value: "center" } } }],
                 },
@@ -441,6 +448,84 @@ const runAsyncChecks = async () => {
   const res = await port.methods.setActiveLayerText({ text: "New dialogue line", style });
   assert.strictEqual(res, "");
   assert.ok(batchPlayCalls <= 6, "UXP setActiveLayerText should take <= 6 batchPlay calls, got " + batchPlayCalls);
+
+  // A size change from 24 to 27 predicts 90 px of ink for the 80 px original.
+  // A wrapped line must still trigger the second fit when the prediction misses.
+  const larger = JSON.parse(JSON.stringify(style));
+  larger.textProps.layerText.textStyleRange[0].textStyle.size = 27;
+  for (const height of [90, 114]) {
+    actions.length = 0;
+    nextEdges.push([300, 180], [300, 100 + height]);
+    assert.strictEqual(await port.methods.setActiveLayerText({ style: larger }), "");
+    const sets = actions.filter((cmd) => cmd._obj === "set");
+    assert.strictEqual(sets.length, height === 90 ? 1 : 2);
+    assert.strictEqual(sets[sets.length - 1].to.textShape[0].bounds.bottom, height + 29);
+  }
+
+  point = true;
+  for (const text of [undefined, "A long replacement\nwith a hard break"]) {
+    actions.length = 0;
+    const saved = { ...style, textType: "point", textProps: {
+      ...style.textProps, layerText: { ...style.textProps.layerText, textShape: [{ textType: "box" }] },
+    } };
+    assert.strictEqual(await port.methods.setActiveLayerText({ text, style: saved }), "");
+    const writes = actions.filter((action) => action._obj !== "get");
+    assert.deepStrictEqual(writes.map((action) => action._obj), ["set"], "point text needs just one layout");
+    assert.strictEqual(writes[0].to.textShape, undefined, "a stored frame cannot replace the point layer");
+    if (text) assert.strictEqual(writes[0].to.textKey, text.replace("\n", "\r"));
+    assert.strictEqual(actions.filter((cmd) => cmd._target[0]._property === "textKey").length, 1);
+  }
+
+  // Switching between odd and even ink bounds must not accumulate half-pixel moves.
+  for (const sign of [1, -1]) {
+    actions.length = 0;
+    const odd = [303, 185], even = [300, 180];
+    nextEdges.push(...(sign === 1 ? [odd, even] : [even, odd]));
+    assert.strictEqual(await port.methods.setActiveLayerText({ style: { ...style, textType: "point" } }), "");
+    const moves = actions.filter((cmd) => cmd._obj === "move");
+    assert.strictEqual(moves.length, 1);
+    assert.strictEqual(moves[0].to.horizontal._value, sign * 2);
+    assert.strictEqual(moves[0].to.vertical._value, sign * 3);
+  }
+
+  selection = { solid: true, selection: { left: 20, top: 20, right: 180, bottom: 160 } };
+  actions.length = 0;
+  assert.deepStrictEqual(JSON.parse(await port.methods.alignCapture()).bubbles, []);
+  assert.strictEqual(actions.length, 1, "a solid rectangle needs no temporary work path");
+  assert.strictEqual(await port.methods.alignTextLayerToSelection({}), "");
+  assert(!actions.some((cmd) => ["duplicate", "contract", "expand"].includes(cmd._obj)));
+  selection = {};
+  actions.length = 0;
+  const hint = { documentId: 1, layerId: 10, x: 200, y: 140.5, tolerance: 1 };
+  const still = JSON.parse(await port.methods.alignCapture(hint));
+  assert.strictEqual(still.texts[0].id, 10);
+  assert(actions.every((cmd) => cmd._obj === "get"), "an unchanged paste needs no wand");
+
+  // A failed contraction must roll back before the channel-based paste starts.
+  const commits = [];
+  let disposed = 0;
+  const oval = { left: 20, top: 20, right: 100, bottom: 80 };
+  selection = { selection: oval };
+  const pixels = Uint8Array.from({ length: 80 * 60 }, (_, i) =>
+    ((i % 80 + 0.5 - 40) / 40) ** 2 + ((Math.floor(i / 80) + 0.5 - 30) / 30) ** 2 <= 1 ? 255 : 0);
+  mockPs.imaging = { getSelection: async () => ({
+    sourceBounds: oval,
+    imageData: { width: 80, height: 60, getData: async () => pixels, dispose: () => disposed++ },
+  }) };
+  mockPs.core.executeAsModal = async (fn) => fn({ hostControl: {
+    suspendHistory: async () => 1,
+    resumeHistory: async (id, commit) => commits.push(commit),
+  } });
+  actions.length = 0;
+  assert.strictEqual(JSON.parse(await port.methods.alignCapture()).bubbles[0].ellipse, true);
+  assert(actions.every((cmd) => cmd._obj === "get"), "an ellipse capture needs no work path");
+  assert.strictEqual(commits.length, 0);
+  // The mock returns the unmodified selection, an invalid contraction.
+  assert.strictEqual(await port.methods.createTextLayerInSelection({ style, text: "OK" }, true), "");
+  assert.deepStrictEqual(commits, [false, true]);
+  assert.strictEqual(disposed, 2);
+  assert.strictEqual(actions.filter((cmd) => cmd._obj === "duplicate").length, 1);
+  assert.strictEqual(actions.filter((cmd) => cmd._obj === "make").length, 1);
 };
 
 /* ---------------- 4. Panel long-script hot paths ---------------- */

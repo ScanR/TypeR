@@ -13,6 +13,7 @@ const LIMIT = 400;
 const STILL_THERE = 1;
 
 const targets = new Map();
+let lastTarget = null;
 const keyOf = (documentId, layerId) => documentId + ":" + layerId;
 
 export const rememberPasteTargets = (documentId, layerIds, points) => {
@@ -22,12 +23,21 @@ export const rememberPasteTargets = (documentId, layerIds, points) => {
     if (layerId === undefined || layerId === null || !point || !isFinite(point.x) || !isFinite(point.y)) return;
     const key = keyOf(documentId, layerId);
     targets.delete(key);
-    targets.set(key, { x: Number(point.x), y: Number(point.y) });
+    const center = { x: Number(point.x), y: Number(point.y) };
+    targets.set(key, center);
+    lastTarget = { documentId, layerId, ...center, tolerance: STILL_THERE };
   });
   while (targets.size > LIMIT) targets.delete(targets.keys().next().value);
 };
 
-export const forgetPasteTargets = () => targets.clear();
+// Send only the most recent centre across the bridge. The host checks it
+// against the live selection and bounds before skipping the wand.
+export const alignHint = (resize) => resize ? null : lastTarget;
+
+export const forgetPasteTargets = () => {
+  targets.clear();
+  lastTarget = null;
+};
 
 // The placements of an Align, the texts still on their paste's centre kept on
 // it. With a selection of the user's (an outline the host did not probe

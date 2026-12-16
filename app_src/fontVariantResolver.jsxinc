@@ -63,7 +63,11 @@
       records.push(rec);
       if (rec.postScriptName && !byPs[rec.postScriptName]) byPs[rec.postScriptName] = rec;
       if (rec.name && !byName[rec.name]) byName[rec.name] = rec;
-      if (rec.family && !byFamily[rec.family]) byFamily[rec.family] = rec;
+      if (rec.family) {
+        var key = "$" + rec.family;
+        if (!byFamily[key]) byFamily[key] = [];
+        byFamily[key].push(rec);
+      }
     }
     cachedCollection = fonts;
     cachedLength = length;
@@ -93,7 +97,7 @@
     if (fontName) {
       if (records === cachedFonts) {
         if (cachedByName[fontName]) return cachedByName[fontName];
-        if (cachedByFamily[fontName]) return cachedByFamily[fontName];
+        if (cachedByFamily["$" + fontName]) return cachedByFamily["$" + fontName][0];
       } else {
         for (var j = 0; j < records.length; j++) {
           if (records[j].name === fontName || records[j].family === fontName) return records[j];
@@ -120,9 +124,10 @@
     var best = base;
     var bestScore = -1;
 
-    for (var i = 0; i < records.length; i++) {
-      var candidate = records[i];
-      if (!family || candidate.family !== family) continue;
+    // Keep the installed order for ties, visiting just the requested family.
+    var faces = cachedByFamily["$" + family] || [];
+    for (var i = 0; i < faces.length; i++) {
+      var candidate = faces[i];
       if (candidate.traits.bold && !wantsBold) continue;
       if (candidate.traits.italic && !wantsItalic) continue;
       var score = 0;

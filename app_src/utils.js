@@ -7,7 +7,7 @@ import { readJsonStorage, writeJsonStorage, reportStorageIssue } from "./storage
 import "./lib/CSInterface";
 import { resolveStylePointText } from "./textLayerPayload";
 import { planAlignment } from "./oneClick/alignPlan";
-import { keepPastedTexts } from "./oneClick/pasteTargets";
+import { alignHint, keepPastedTexts } from "./oneClick/pasteTargets";
 import { noteTourEvent } from "./tourEvents";
 import { queryPanel, panelElementById } from "./panelParts";
 import { buildWatcherCommand } from "./foregroundWatcherCommand";
@@ -1036,7 +1036,8 @@ const alignTextLayerToSelection = (resizeTextBox = false, padding = 0, callback 
       callback(!error);
     }, 15000, true));
   };
-  csInterface.evalScript("alignCapture()", trackHostAction((raw) => align(safeJsonParse(raw, null)), 30000, true));
+  const hint = alignHint(resizeTextBox);
+  csInterface.evalScript("alignCapture(" + (hint ? JSON.stringify(hint) : "") + ")", trackHostAction((raw) => align(safeJsonParse(raw, null)), 30000, true));
 };
 
 // Each selected text layer is centred in its own part of a shared bubble.

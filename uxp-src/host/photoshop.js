@@ -549,9 +549,21 @@ function _setLayerText(layerText, knownTextLayer) {
   }
 }
 
+// The editor and +/- need all runs. Style application and size reads only
+// inspect the first, so skip decoding the other nested styles.
+function _firstTextRun(textKey) {
+  if (!textKey) textKey = _getLayerTextKey();
+  if (!textKey) return null;
+  const first = { ...textKey };
+  for (const key of ["textStyleRange", "paragraphStyleRange"]) {
+    if (Array.isArray(first[key])) first[key] = first[key].slice(0, 1);
+  }
+  return jamText.fromLayerTextObject(first);
+}
+
 function _getTextLayerSize() {
   try {
-    const size = _liveTextSize(_getLayerText());
+    const size = _liveTextSize(_firstTextRun());
     if (size) return size;
   } catch (e) {}
   return _hostState.fallbackTextSize || 20;
@@ -560,7 +572,7 @@ function _getTextLayerSize() {
 // The unit that size is in: Photoshop's own type unit, not a style's
 function _getTextLayerUnit() {
   try {
-    const unit = _getLayerText().typeUnit;
+    const unit = _firstTextRun().typeUnit;
     if (_KNOWN_TYPE_UNITS[unit]) return unit;
   } catch (e) {}
   return "pointsUnit";
@@ -725,8 +737,11 @@ function _getBoundsFromDescriptor(bounds) {
   };
 }
 
-function _getCurrentSelectionBounds() {
+// Photoshop returns "solid" beside the bounds for a filled rectangle.
+// Only trust an explicit true, never infer it from the bounding box.
+function _getCurrentSelectionBounds(info) {
   const doc = get([{ _property: "selection" }, TARGET_DOCUMENT]);
+  if (info) info.solid = !!doc.selection && doc.solid === true;
   if (doc.selection) return _getBoundsFromDescriptor(doc.selection);
   return undefined;
 }
@@ -979,7 +994,7 @@ function _positionLayerWithinSelection(selection, bounds) {
   if (!selection || !bounds) return;
   const offsetX = selection.xMid - bounds.xMid;
   const offsetY = selection.yMid - bounds.yMid;
-  _moveLayer(offsetX, offsetY);
+  if (offsetX || offsetY) _moveLayer(offsetX, offsetY);
 }
 
 function _createMagicWandSelection(tolerance) {
@@ -1556,7 +1571,7 @@ function _currentLayerBox() {
 
 function _currentDisplayedTextPixels() {
   try {
-    return _displayedTextSize(_getLayerText(), _bubbleDocumentResolution()).pixels;
+    return _displayedTextSize(_firstTextRun(), _bubbleDocumentResolution()).pixels;
   } catch (sizeError) {
     return NaN;
   }
@@ -2167,6 +2182,7 @@ function _getFontList() {
 function _buildRichTextRanges(baseRange, textRuns, textLength) {
   if (!baseRange || !baseRange.textStyle || !textRuns || !textRuns.length) return null;
   const ranges = [];
+  let fonts = null;
   let offset = 0;
   for (let i = 0; i < textRuns.length; i++) {
     const run = textRuns[i] || {};
@@ -2174,7 +2190,10 @@ function _buildRichTextRanges(baseRange, textRuns, textLength) {
     const runLength = runText.length;
     if (!runLength) continue;
     const textStyle = _clone(baseRange.textStyle);
-    resolveTypeRFontVariant(textStyle, run, _getFontList());
+    if (run.bold || run.italic) {
+      if (!fonts) fonts = _getFontList();
+      resolveTypeRFontVariant(textStyle, run, fonts);
+    }
     ranges.push({
       from: offset,
       to: offset + runLength,
@@ -2480,8 +2499,8 @@ function _setTextBoxSize(width, height, knownVertical, resolution, returnBounds)
   return null;
 }
 
-function _checkSelection(options) {
-  const selection = _getCurrentSelectionBounds();
+function _checkSelection(options, info = {}) {
+  const selection = info.bounds || _getCurrentSelectionBounds(info);
   if (selection === undefined) {
     return { error: "noSelection" };
   }
@@ -2493,7 +2512,7 @@ function _checkSelection(options) {
 
   let adjustedSelection = selection;
   if (adaptiveOpen) {
-    adjustedSelection = _getAdaptiveOpenedSelectionBounds(selection, options.holes);
+    if (!info.solid) adjustedSelection = _getAdaptiveOpenedSelectionBounds(selection, options.holes);
   } else if (adjustAmount !== 0) {
     adjustedSelection = _getAdjustedSelectionBounds(selection, adjustAmount);
   }
@@ -2594,8 +2613,11 @@ function _setActiveLayerText(payload) {
     }
     const isPoint = _textKeyIsPointText(initialTextKey);
     const targetPoint = _resolveStylePointText(dataStyle, isPoint);
-    if (isPoint) _changeToBoxText();
-    const oldTextParams = isPoint ? _getLayerText() : (initialTextKey ? jamText.fromLayerTextObject(initialTextKey) : _getLayerText());
+    // Stay in point mode when no frame was requested (see host.js).
+    const keepPoint = isPoint && targetPoint;
+    const convertToBox = isPoint && !keepPoint;
+    if (convertToBox) _changeToBoxText();
+    const oldTextParams = _firstTextRun(convertToBox ? null : initialTextKey);
     // A style-only apply has no text of its own: each layer keeps its text.
     // Each layer works on its own copy: the text ranges, the size and the
     // anti-aliasing written below must not reach the next selected layer
@@ -2652,7 +2674,7 @@ function _setActiveLayerText(payload) {
       targetTextLength = text.length;
     }
     const retainedShape = oldTextParams.layerText.textShape && oldTextParams.layerText.textShape[0];
-    if (isPoint && retainedShape && retainedShape.bounds) {
+    if (isPoint && !keepPoint && retainedShape && retainedShape.bounds) {
       const oldTextStyle = oldTextParams.layerText.textStyleRange &&
         oldTextParams.layerText.textStyleRange[0] &&
         oldTextParams.layerText.textStyleRange[0].textStyle;
@@ -2689,7 +2711,8 @@ function _setActiveLayerText(payload) {
       dataStyle.textProps.layerText.antiAlias;
     newTextParams.layerText.antiAlias = styleAntiAlias || oldTextParams.layerText.antiAlias || "antiAliasSmooth";
     if (retainedShape) {
-      newTextParams.layerText.textShape = [retainedShape];
+      if (keepPoint) delete newTextParams.layerText.textShape;
+      else newTextParams.layerText.textShape = [retainedShape];
       // The layer keeps the way it runs, whatever the style says: a style
       // changes a text's look, not its orientation
       if (retainedShape.orientation) newTextParams.layerText.orientation = retainedShape.orientation;
@@ -2720,6 +2743,20 @@ function _setActiveLayerText(payload) {
       boxShapeRef.bounds.bottom = measureBoxBounds.top + measureSpan;
     }
 
+    // On a style-only edit, try the new frame height in the first layout.
+    // Never shrink before measuring: that could hide a line. The measured
+    // ink below remains authoritative if the font or wrapping changed.
+    const styleBox = !isPoint && !targetPoint && !dataText && boxShapeRef && boxShapeRef.bounds;
+    if (styleBox && !styleBox.top && boxShapeRef.orientation !== "vertical") {
+      const beforeSize = _liveTextSize(oldTextParams);
+      const afterSize = newTextParams.layerText.textStyleRange[0].textStyle.size;
+      if (beforeSize > 0 && afterSize > beforeSize && afterSize <= beforeSize * 2) {
+        const estimate = Math.round(oldBounds.height * afterSize / beforeSize);
+        const proposed = _convertPixelToPoint(estimate + afterSize + 2, resolution);
+        if (proposed > styleBox.bottom) styleBox.bottom = proposed;
+      }
+    }
+
     try {
       _setLayerText(newTextParams, true);
     } catch (setError) {
@@ -2734,7 +2771,7 @@ function _setActiveLayerText(payload) {
     }
     // A text Photoshop kept as a box gets its frame fitted like any box text
     let fittedNewBounds = null;
-    if (!targetPoint || !_changeToPointText()) {
+    if (!keepPoint && (!targetPoint || !_changeToPointText())) {
       let textSize = 12;
       const styleSize = dataStyle && dataStyle.textProps.layerText.textStyleRange[0].textStyle.size;
       if (styleSize != null) {
@@ -2771,20 +2808,28 @@ function _setActiveLayerText(payload) {
           _setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
         }
         const fallbackBounds = _getCurrentTextLayerBounds();
-        boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2, resolution);
-        const fitReplies = playMany([
-          { _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject({ layerText: { textShape: newTextParams.layerText.textShape } }) },
-          { _obj: "get", _target: [{ _property: "bounds" }, TARGET_LAYER] },
-        ]);
-        if (fitReplies && fitReplies[1] && fitReplies[1].bounds) {
-          fittedNewBounds = _getBoundsFromDescriptor(fitReplies[1].bounds);
+        const fittedBottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2, resolution);
+        if (styleBox && fittedBottom === boxShape.bounds.bottom) {
+          fittedNewBounds = fallbackBounds;
+        } else {
+          boxShape.bounds.bottom = fittedBottom;
+          const fitReplies = playMany([
+            { _obj: "set", _target: [TARGET_LAYER], to: jamText.toLayerTextObject({ layerText: { textShape: newTextParams.layerText.textShape } }) },
+            { _obj: "get", _target: [{ _property: "bounds" }, TARGET_LAYER] },
+          ]);
+          if (fitReplies && fitReplies[1] && fitReplies[1].bounds) {
+            fittedNewBounds = _getBoundsFromDescriptor(fitReplies[1].bounds);
+          }
         }
       }
     }
     const newBounds = fittedNewBounds || _getCurrentTextLayerBounds();
     if (!oldBounds.bottom) oldBounds = newBounds;
-    const offsetX = oldBounds.xMid - newBounds.xMid;
-    const offsetY = oldBounds.yMid - newBounds.yMid;
+    // Photoshop rounds half-pixel moves in the same direction on each edit.
+    // Anchor both centres to the same grid so size changes reverse.
+    const snapCentre = keepPoint || styleBox;
+    const offsetX = snapCentre ? Math.round(oldBounds.xMid) - Math.round(newBounds.xMid) : oldBounds.xMid - newBounds.xMid;
+    const offsetY = snapCentre ? Math.round(oldBounds.yMid) - Math.round(newBounds.yMid) : oldBounds.yMid - newBounds.yMid;
     if (offsetX || offsetY) _moveLayer(offsetX, offsetY);
   }, targetIds !== null ? targetIds : undefined);
 
@@ -2837,7 +2882,7 @@ function _setTextShapeRText(payload) {
     const isPoint = _textKeyIsPointText(initTextKey);
     // Size, leading and auto-leading are read on the layer right before the
     // write: applying a shape must never change the text size
-    const liveParams = initTextKey ? jamText.fromLayerTextObject(initTextKey) : _getLayerText();
+    const liveParams = _firstTextRun(initTextKey);
 
     const newTextParams = { layerText: { textKey: _normalizeTextKey(dataText) } };
     const baseRange = _clone(snapshot.layerText.textStyleRange[0]);
@@ -2910,14 +2955,39 @@ function _setTextShapeRText(payload) {
   }
 }
 
-function _createTextLayerInSelection(state) {
+// A successful paste consumes the selection. For a solid oval, keep the
+// actual Photoshop contraction (its rounding affects line breaks), but
+// expand the four extrema arithmetically. No temporary channel is needed.
+const RETRY_PASTE = {};
+async function _pasteBounds() {
+  const info = {};
+  const b = info.bounds = _getCurrentSelectionBounds(info);
+  if (!b) return { error: "noSelection" };
+  if (!info.solid && await _selectionIsEllipse(b)) {
+    const r = _getAdaptiveSelectionOpenRadius(b);
+    try {
+      const inner = _modifySelectionBoundsAndRead(-r);
+      if (inner && inner.width > 1 && inner.height > 1 &&
+          inner.left - r >= b.left && inner.top - r >= b.top &&
+          inner.right + r <= b.right && inner.bottom + r <= b.bottom) {
+        return _getAdjustedSelectionBoundsFallback(inner, r);
+      }
+    } catch (unavailable) {}
+    // Roll back before retrying with the original marquee.
+    return RETRY_PASTE;
+  }
+  return _checkSelection({ adaptiveOpen: true }, info);
+}
+
+async function _createTextLayerInSelection(state, retry) {
   if (!hasDocument()) return "doc";
   if (state.data.preserveActiveTextSize) {
     if (!_layerIsTextLayer()) return "sizeSource";
     state.data.textSizeOverride = _getTextLayerSize();
   }
 
-  const selection = _checkSelection({ adaptiveOpen: true });
+  const selection = retry ? _checkSelection({ adaptiveOpen: true }) : await _pasteBounds();
+  if (selection === RETRY_PASTE) return RETRY_PASTE;
   if (selection.error) return selection.error;
   const dimensions = _punctuationOnlyBoxDimensions(_calculateSelectionDimensions(selection, state.padding, _styleIsVertical(state.data.style)), state.data);
   const created = _createAndSetLayerText(state.data, dimensions.width, dimensions.height);
@@ -3627,7 +3697,13 @@ async function setTextShapeRLayerText(data) {
 
 async function createTextLayerInSelection(data, point) {
   const state = { data, point, padding: data.padding || 0 };
-  return modal("TypeR", (context) => suspendHistory(context, "TyperTools Paste", () => _createTextLayerInSelection(state)));
+  return modal("TypeR", async (context) => {
+    const result = await suspendHistory(context, "TyperTools Paste", () => _createTextLayerInSelection(state), {
+      shouldCommit: (value) => value !== RETRY_PASTE,
+    });
+    if (result !== RETRY_PASTE) return result;
+    return suspendHistory(context, "TyperTools Paste", () => _createTextLayerInSelection(state, true));
+  });
 }
 
 // data.placements (from alignCapture and app_src/oneClick/alignPlan.js) send
@@ -3664,10 +3740,32 @@ function _alignPlacementMap(list) {
 
 // The selected texts and the outline of the bubble around them, read in a
 // rolled-back history (see host.js)
-async function alignCapture() {
+async function alignCapture(hint) {
   if (!hasDocument()) return JSON.stringify({ error: "doc" });
+  // planAlignment discards rectangular paths. In that case Align reads
+  // the marquee directly, without creating a work path or an undo state.
   try {
-    const read = await modal("TypeR", (context) => suspendHistory(context, "TypeR Read Bubble", _alignCaptureRun, { rollback: true }));
+    const info = {};
+    const selection = _getCurrentSelectionBounds(info);
+    if (info.solid) return JSON.stringify({ texts: [], bubbles: [] });
+    // For a single text still on its paste centre, keepPastedTexts will
+    // use that centre regardless of the wand outline. Never skip a marquee.
+    if (!selection && hint && String(hint.documentId) === String(activeDocument().id)) {
+      const entries = _targetLayerEntries();
+      if (entries.length === 1 && entries[0].text && entries[0].id === hint.layerId) {
+        const box = _currentLayerBox();
+        if (box && Math.abs(box.xMid - hint.x) <= hint.tolerance && Math.abs(box.yMid - hint.y) <= hint.tolerance) {
+          return JSON.stringify({ documentId: hint.documentId, texts: [{ id: hint.layerId, box: box }], bubbles: [] });
+        }
+      }
+    }
+  } catch (selectionError) {}
+  try {
+    const read = await modal("TypeR", async (context) => {
+      const bounds = _liveSelectionBounds();
+      if (bounds && await _selectionIsEllipse(bounds)) return _alignCaptureRun(bounds, true);
+      return suspendHistory(context, "TypeR Read Bubble", () => _alignCaptureRun(bounds, false), { rollback: true });
+    });
     return JSON.stringify(read || { error: "capture" });
   } catch (error) {
     return JSON.stringify({ error: "capture" });
@@ -3683,8 +3781,8 @@ function _layerStackIndex(id) {
   }
 }
 
-function _alignReadOutline(probed) {
-  const bounds = _liveSelectionBounds();
+function _alignReadOutline(probed, bounds) {
+  if (!bounds) bounds = _liveSelectionBounds();
   if (!bounds) return null;
   const replies = playMany([
     { _obj: "make", _target: [{ _ref: "path" }], from: SELECTION, tolerance: px(2) },
@@ -3695,12 +3793,11 @@ function _alignReadOutline(probed) {
   return { selectionBounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom }, rawPath: path, textIds: [], probed: !!probed };
 }
 
-function _alignCaptureRun() {
+function _alignCaptureRun(selection, ellipse) {
   const metrics = _getDocumentMetrics();
   const docSize = { width: metrics.width, height: metrics.height };
   const resolution = metrics.resolution > 0 ? metrics.resolution : 72;
   const entries = _targetLayerEntries();
-  const ids = entries.map((entry) => entry.id);
   const textEntries = entries.filter((entry) => entry.text);
   const texts = [];
   if (textEntries.length) {
@@ -3708,30 +3805,28 @@ function _alignCaptureRun() {
     const targets = [];
     for (let i = 0; i < textEntries.length; i++) {
       const ref = { _ref: "layer", _id: textEntries[i].id };
-      targets.push(
-        [{ _property: "boundsNoEffects" }, ref],
-        [{ _property: "itemIndex" }, ref],
-        [{ _property: "textKey" }, ref]
-      );
+      targets.push([{ _property: "boundsNoEffects" }, ref], [{ _property: "itemIndex" }, ref]);
+      if (!selection) targets.push([{ _property: "textKey" }, ref]);
     }
     const replies = getMany(targets);
+    const stride = selection ? 2 : 3;
     for (let i = 0; i < textEntries.length; i++) {
-      const boxReply = replies[i * 3];
-      const idxReply = replies[i * 3 + 1];
-      const tkReply = replies[i * 3 + 2];
+      const boxReply = replies[i * stride];
+      const idxReply = replies[i * stride + 1];
+      const tkReply = selection ? null : replies[i * stride + 2];
       const box = boxReply && boxReply._obj !== "error" ? _layerBoxFromDescriptor(boxReply) : null;
       if (!box) continue;
       const index = idxReply && idxReply._obj !== "error" && idxReply.itemIndex !== undefined ? integerValue(idxReply.itemIndex) : 0;
       let sizePixels = NaN;
       try {
-        if (tkReply && tkReply.textKey) sizePixels = _displayedTextSize(jamText.fromLayerTextObject(tkReply.textKey), resolution).pixels;
+        if (tkReply && tkReply.textKey) sizePixels = _displayedTextSize(_firstTextRun(tkReply.textKey), resolution).pixels;
       } catch (sizeError) {}
       texts.push({ id: textEntries[i].id, index, box, sizePixels });
     }
   }
   const bubbles = [];
-  if (_liveSelectionBounds()) {
-    const outline = _alignReadOutline();
+  if (selection) {
+    const outline = ellipse ? { selectionBounds: selection, ellipse: true } : _alignReadOutline(false, selection);
     if (outline) {
       outline.textIds = texts.map((text) => text.id);
       bubbles.push(outline);
@@ -3747,7 +3842,7 @@ function _alignCaptureRun() {
           return b.left === live.left && b.top === live.top && b.right === live.right && b.bottom === live.bottom;
         });
         if (!known) {
-          known = _alignReadOutline(true);
+          known = _alignReadOutline(true, live);
           if (!known) return;
           bubbles.push(known);
         }
@@ -3856,6 +3951,39 @@ async function _readSelectionMask(bounds) {
     };
   } finally {
     imageData.dispose();
+  }
+}
+
+// Test the whole mask, including its interior. Row extrema alone miss
+// holes, detached islands and lettering. Allow antialiasing only at the rim.
+function _ellipseMask(mask, bounds) {
+  const { width, height, data } = mask;
+  if (width !== bounds.width || height !== bounds.height || mask.left !== bounds.left ||
+      mask.top !== bounds.top || data.length !== width * height || data.BYTES_PER_ELEMENT !== 1) return false;
+  const rim = 2 / Math.min(width, height);
+  const inner = (1 - rim) ** 2;
+  const outer = (1 + rim) ** 2;
+  for (let y = 0; y < height; y++) {
+    const dy = (2 * y + 1 - height) / height;
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const dx = (2 * x + 1 - width) / width;
+      const distance = dx * dx + dy * dy;
+      const value = data[row + x];
+      if ((distance < inner && value !== 255) || (distance > outer && value !== 0)) return false;
+    }
+  }
+  return true;
+}
+
+async function _selectionIsEllipse(bounds) {
+  const short = Math.min(bounds.width, bounds.height);
+  if (short < 32 || Math.max(bounds.width, bounds.height) > 2 * short ||
+      bounds.width * bounds.height > 1000000 || !ps.imaging || !ps.imaging.getSelection) return false;
+  try {
+    return _ellipseMask(await _readSelectionMask(bounds), bounds);
+  } catch (unavailable) {
+    return false;
   }
 }
 
@@ -4338,7 +4466,8 @@ async function _getSelectionChanged(modeReset) {
     const monitor = _hostState.selectionMonitor;
     const shiftPressed = keyboard.isShiftDown();
 
-    const rawSelection = hasDocument() ? _getCurrentSelectionBounds() : undefined;
+    const info = {};
+    const rawSelection = hasDocument() ? _getCurrentSelectionBounds(info) : undefined;
     if (!rawSelection) {
       monitor.multiWarnBounds = null;
       return JSON.stringify({ noChange: true, shiftKey: shiftPressed });
@@ -4457,7 +4586,7 @@ async function _getSelectionChanged(modeReset) {
     // Stored multi-bubble selections only keep bounds: clean a newly captured
     // selection while its real outline is still available
     let payloadBounds = merged;
-    if (merged.length === 1) {
+    if (merged.length === 1 && !info.solid) {
       const openedBounds = await _withTemporaryHistory("TypeR Selection Capture", () => _getAdaptiveOpenedSelectionBounds(merged[0]));
       payloadBounds = [openedBounds && !openedBounds.error ? openedBounds : merged[0]];
     }
@@ -4855,7 +4984,7 @@ module.exports = {
     // pure helpers, compared with host.js by scripts/testUxpHost.js
     _getHostDefaultStyle, _getHostDefaultStroke, _ensureStyle, _overrideStyleTextSize, _scaleTextStyleRanges, _resolveStylePointText,
     _isPunctuationOnlyText, _scaleStyleForPunctuationOnlyText, _punctuationOnlyBoxDimensions,
-    _getAdaptiveSelectionOpenRadius, _calculateSelectionDimensions, _clampAdjustAmount,
+    _ellipseMask, _getAdaptiveSelectionOpenRadius, _calculateSelectionDimensions, _clampAdjustAmount,
     _getAdjustedSelectionBoundsFallback, _buildBoundsShapeRows, _normalizeShapeSampleCount, _buildMaskShapeRows,
     _selectionBoundsKey, _normalizeTextKey,
     // auto-centre, double bubble, size +/- and TextShapeR live size

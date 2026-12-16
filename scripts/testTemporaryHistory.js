@@ -264,6 +264,21 @@ assert.strictEqual(align.context._alignCurrentTextLayerToSelection(), "");
 assert.strictEqual(textBox.xMid, selection.xMid);
 assert.strictEqual(textBox.yMid, selection.yMid);
 
+// Skip the wand only for the same single text, still on its paste centre.
+const hint = { documentId: 7, layerId: 42, x: 550, y: 480, tolerance: 1 };
+const readBubble = () => JSON.parse(align.context.alignCapture(hint));
+assert.strictEqual(readBubble().bubbles.length, 1, "a user marquee takes precedence");
+align.context._getCurrentSelectionBounds = () => undefined;
+assert.strictEqual(readBubble().bubbles.length, 0);
+textBox.xMid += 2;
+assert.strictEqual(readBubble().bubbles.length, 1, "a moved layer needs fresh geometry");
+textBox.xMid -= 2;
+hint.documentId++;
+assert.strictEqual(readBubble().bubbles.length, 1, "layer ids are local to the document");
+hint.documentId--;
+align.context._targetLayerEntries = () => [{ id: 42, text: true }, { id: 43, text: true }];
+assert.strictEqual(readBubble().bubbles.length, 1, "multiple layers need chamber assignment");
+
 const deferredFull = makeHost({ deferredHistory: true });
 deferredFull.context.app.preferences.numberOfHistoryStates = 3;
 assert.strictEqual(JSON.parse(deferredFull.context.getCurrentSelectionShape({})).scan, "path");

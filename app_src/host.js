@@ -618,9 +618,40 @@ function _resolveStylePointText(style, fallbackPointText) {
   return !!fallbackPointText;
 }
 
+// Style application and size reads only use the first run. Trim the local
+// descriptor before JAM walks every style, including nested default styles.
+// Reads for the editor and +/- still request the complete layer.
+function _firstTextRun() {
+  try {
+    var text = _getCurrent(charID.Layer, charID.Text).getObjectValue(charID.Text);
+    var keys = [charID.TextStyleRange, stringIDToTypeID("paragraphStyleRange")];
+    for (var i = 0; i < keys.length; i++) {
+      if (!text.hasKey(keys[i])) continue;
+      var ranges = text.getList(keys[i]);
+      if (ranges.count <= 1) continue;
+      var first = new ActionList();
+      first.putObject(ranges.getObjectType(0), ranges.getObjectValue(0));
+      text.putList(keys[i], first);
+    }
+    var meaningful = jamEngine.meaningfulIds;
+    var friendly = jamEngine.parseFriendly;
+    try {
+      jamEngine.meaningfulIds = true;
+      jamEngine.parseFriendly = true;
+      var json = jamEngine.classIdAndActionDescriptorToJson(charID.TextLayer, text);
+      return jamText.fromLayerTextObject(["<object>", [json["<class>"], json["<descriptor>"]]], true);
+    } finally {
+      jamEngine.meaningfulIds = meaningful;
+      jamEngine.parseFriendly = friendly;
+    }
+  } catch (readError) {
+    return jamText.getLayerText();
+  }
+}
+
 function _getTextLayerSize() {
   try {
-    var size = _liveTextSize(jamText.getLayerText());
+    var size = _liveTextSize(_firstTextRun());
     if (size) return size;
   } catch (e) {}
   return _hostState.fallbackTextSize || 20;
@@ -629,7 +660,7 @@ function _getTextLayerSize() {
 // The unit that size is in: Photoshop's own type unit, not a style's
 function _getTextLayerUnit() {
   try {
-    var unit = jamText.getLayerText().typeUnit;
+    var unit = _firstTextRun().typeUnit;
     if (_KNOWN_TYPE_UNITS[unit]) return unit;
   } catch (e) {}
   return "pointsUnit";
@@ -651,14 +682,9 @@ function _convertPixelToPointExact(value, resolution) {
 // on every relayout — so derive the span from the document size and cap it
 // in pixels instead of using a huge fixed point value.
 function _getMeasureBoxSpanPoints() {
-  var spanPx = 20000;
-  try {
-    var oldUnits = app.preferences.rulerUnits;
-    app.preferences.rulerUnits = Units.PIXELS;
-    var docSpanPx = 2 * Math.max(parseFloat(activeDocument.width), parseFloat(activeDocument.height));
-    app.preferences.rulerUnits = oldUnits;
-    if (docSpanPx > 0 && docSpanPx < spanPx) spanPx = docSpanPx;
-  } catch (spanError) {}
+  var size = _getDocumentPixelSize();
+  var docSpanPx = 2 * Math.max(size.width, size.height);
+  var spanPx = docSpanPx > 0 ? Math.min(docSpanPx, 20000) : 20000;
   return _convertPixelToPointExact(spanPx);
 }
 
@@ -822,9 +848,15 @@ function _getBoundsFromDescriptor(bounds) {
   };
 }
 
-function _getCurrentSelectionBounds() {
+// Photoshop returns "solid" beside the bounds for a filled rectangle.
+// Only trust an explicit true, never infer it from the bounding box.
+function _getCurrentSelectionBounds(info) {
   var doc = _getCurrent(charID.Document, charID.FrameSelect);
   if (doc.hasKey(charID.FrameSelect)) {
+    if (info) {
+      var solid = stringIDToTypeID("solid");
+      info.solid = doc.hasKey(solid) && doc.getBoolean(solid);
+    }
     var bounds = doc.getObjectValue(charID.FrameSelect);
     return _getBoundsFromDescriptor(bounds);
   }
@@ -885,6 +917,12 @@ function _getAdjustedSelectionBounds(bounds, amount) {
 }
 
 function _createTempSelectionChannel(doc) {
+  // One duplicate saves the live mask without activating the alpha channel.
+  // Keep the DOM route on older hosts that refuse this action.
+  try {
+    _storeSelectionChannel(_TEMP_SELECTION_CHANNEL);
+    return doc.channels.getByName(_TEMP_SELECTION_CHANNEL);
+  } catch (duplicateError) {}
   var channel = null;
   try {
     channel = doc.channels.getByName(_TEMP_SELECTION_CHANNEL);
@@ -1101,7 +1139,7 @@ function _positionLayerWithinSelection(selection, bounds) {
   if (!selection || !bounds) return;
   var offsetX = selection.xMid - bounds.xMid;
   var offsetY = selection.yMid - bounds.yMid;
-  _moveLayer(offsetX, offsetY);
+  if (offsetX || offsetY) _moveLayer(offsetX, offsetY);
 }
 
 function _createMagicWandSelection(tolerance) {
@@ -1787,7 +1825,7 @@ function _currentLayerBox() {
 
 function _currentDisplayedTextPixels() {
   try {
-    return _displayedTextSize(jamText.getLayerText(), _getDocumentResolution()).pixels;
+    return _displayedTextSize(_firstTextRun(), _getDocumentResolution()).pixels;
   } catch (sizeError) {
     return NaN;
   }
@@ -2462,6 +2500,7 @@ function _applyTextDirection(direction) {
 function _buildRichTextRanges(baseRange, textRuns, textLength) {
   if (!baseRange || !baseRange.textStyle || !textRuns || !textRuns.length) return null;
   var ranges = [];
+  var fonts = null;
   var offset = 0;
   for (var i = 0; i < textRuns.length; i++) {
     var run = textRuns[i] || {};
@@ -2469,7 +2508,10 @@ function _buildRichTextRanges(baseRange, textRuns, textLength) {
     var runLength = runText.length;
     if (!runLength) continue;
     var textStyle = _clone(baseRange.textStyle);
-    resolveTypeRFontVariant(textStyle, run, app.fonts);
+    if (run.bold || run.italic) {
+      if (!fonts) fonts = app.fonts;
+      resolveTypeRFontVariant(textStyle, run, fonts);
+    }
     ranges.push({
       from: offset,
       to: offset + runLength,
@@ -2672,7 +2714,8 @@ function _setTextBoxSize(width, height, knownVertical, resolution) {
 }
 
 function _checkSelection(options) {
-  var selection = _getCurrentSelectionBounds();
+  var info = {};
+  var selection = _getCurrentSelectionBounds(info);
   if (selection === undefined) {
     return { error: "noSelection" };
   }
@@ -2688,7 +2731,7 @@ function _checkSelection(options) {
 
   var adjustedSelection = selection;
   if (adaptiveOpen) {
-    adjustedSelection = _getAdaptiveOpenedSelectionBounds(selection, options.holes);
+    if (!info.solid) adjustedSelection = _getAdaptiveOpenedSelectionBounds(selection, options.holes);
   } else if (adjustAmount !== 0) {
     adjustedSelection = _getAdjustedSelectionBounds(selection, adjustAmount);
   }
@@ -2778,13 +2821,16 @@ function _setActiveLayerText() {
 
   _forEachSelectedLayer(function () {
     var oldBounds = _getCurrentTextLayerBounds();
-    var oldTextParams = jamText.getLayerText();
+    var oldTextParams = _firstTextRun();
     var initialShape = oldTextParams && oldTextParams.layerText && oldTextParams.layerText.textShape && oldTextParams.layerText.textShape[0];
     var isPoint = initialShape ? initialShape.textType === "point" : _textLayerIsPointText();
     var targetPoint = _resolveStylePointText(dataStyle, isPoint);
-    if (isPoint) {
+    // A point layer already has the requested line breaks. A round trip
+    // through a frame can wrap them and forces two extra layouts.
+    var keepPoint = isPoint && targetPoint;
+    if (isPoint && !keepPoint) {
       _changeToBoxText();
-      oldTextParams = jamText.getLayerText();
+      oldTextParams = _firstTextRun();
     }
     // A style-only apply has no text of its own: each layer keeps its text.
     // Each layer works on its own copy: the text ranges, the size and the
@@ -2847,7 +2893,7 @@ function _setActiveLayerText() {
       targetTextLength = text.length;
     }
     var retainedShape = oldTextParams.layerText.textShape && oldTextParams.layerText.textShape[0];
-    if (isPoint && retainedShape && retainedShape.bounds) {
+    if (isPoint && !keepPoint && retainedShape && retainedShape.bounds) {
       var oldTextStyle = oldTextParams.layerText.textStyleRange &&
         oldTextParams.layerText.textStyleRange[0] &&
         oldTextParams.layerText.textStyleRange[0].textStyle;
@@ -2885,7 +2931,8 @@ function _setActiveLayerText() {
       dataStyle.textProps.layerText.antiAlias;
     newTextParams.layerText.antiAlias = styleAntiAlias || oldTextParams.layerText.antiAlias || "antiAliasSmooth";
     if (retainedShape) {
-      newTextParams.layerText.textShape = [retainedShape];
+      if (keepPoint) delete newTextParams.layerText.textShape;
+      else newTextParams.layerText.textShape = [retainedShape];
       // The layer keeps the way it runs, whatever the style says: a style
       // changes a text's look, not its orientation
       if (retainedShape.orientation) newTextParams.layerText.orientation = retainedShape.orientation;
@@ -2922,6 +2969,20 @@ function _setActiveLayerText() {
       boxShapeRef.bounds.bottom = measureBoxBounds.top + measureSpan;
     }
 
+    // On a style-only edit, try the new frame height in the first layout.
+    // Never shrink before measuring: that could hide a line. The measured
+    // ink below remains authoritative if the font or wrapping changed.
+    var styleBox = !isPoint && !targetPoint && !dataText && boxShapeRef && boxShapeRef.bounds;
+    if (styleBox && !styleBox.top && boxShapeRef.orientation !== "vertical") {
+      var beforeSize = _liveTextSize(oldTextParams);
+      var afterSize = newTextParams.layerText.textStyleRange[0].textStyle.size;
+      if (beforeSize > 0 && afterSize > beforeSize && afterSize <= beforeSize * 2) {
+        var estimate = Math.round(oldBounds.height * afterSize / beforeSize);
+        var proposed = _convertPixelToPoint(estimate + afterSize + 2, activeDocument.resolution);
+        if (proposed > styleBox.bottom) styleBox.bottom = proposed;
+      }
+    }
+
     try {
       jamText.setLayerText(newTextParams, true);
     } catch (setError) {
@@ -2937,7 +2998,8 @@ function _setActiveLayerText() {
       _setLayerStroke(dataStyle.stroke);
     }
     // A text Photoshop kept as a box gets its frame fitted like any box text
-    if (!targetPoint || !_changeToPointText()) {
+    var fittedNewBounds = null;
+    if (!keepPoint && (!targetPoint || !_changeToPointText())) {
       var textSize = 12;
       var styleSize = dataStyle && dataStyle.textProps.layerText.textStyleRange[0].textStyle.size;
       if (styleSize != null) {
@@ -2973,14 +3035,22 @@ function _setActiveLayerText() {
           jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
         }
         var fallbackBounds = _getCurrentTextLayerBounds();
-        boxShape.bounds.bottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2);
-        jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
+        var fittedBottom = _convertPixelToPoint(fallbackBounds.height + textSize + 2, activeDocument.resolution);
+        if (styleBox && fittedBottom === boxShape.bounds.bottom) {
+          fittedNewBounds = fallbackBounds;
+        } else {
+          boxShape.bounds.bottom = fittedBottom;
+          jamText.setLayerText({ layerText: { textShape: newTextParams.layerText.textShape } }, true);
+        }
       }
     }
-    var newBounds = _getCurrentTextLayerBounds();
+    var newBounds = fittedNewBounds || _getCurrentTextLayerBounds();
     if (!oldBounds.bottom) oldBounds = newBounds;
-    var offsetX = oldBounds.xMid - newBounds.xMid;
-    var offsetY = oldBounds.yMid - newBounds.yMid;
+    // Photoshop rounds half-pixel moves in the same direction on each edit.
+    // Anchor both centres to the same grid so size changes reverse.
+    var snapCentre = keepPoint || styleBox;
+    var offsetX = snapCentre ? Math.round(oldBounds.xMid) - Math.round(newBounds.xMid) : oldBounds.xMid - newBounds.xMid;
+    var offsetY = snapCentre ? Math.round(oldBounds.yMid) - Math.round(newBounds.yMid) : oldBounds.yMid - newBounds.yMid;
     if (offsetX || offsetY) _moveLayer(offsetX, offsetY);
   });
 
@@ -3017,7 +3087,7 @@ function _setTextShapeRText() {
     // write: applying a shape must never change the text size
     var liveParams = null;
     try {
-      liveParams = jamText.getLayerText();
+      liveParams = _firstTextRun();
     } catch (liveReadError) {}
     var liveShape = liveParams && liveParams.layerText && liveParams.layerText.textShape && liveParams.layerText.textShape[0];
     var isPoint = liveShape ? liveShape.textType === "point" : _textLayerIsPointText();
@@ -3190,7 +3260,7 @@ function _alignCurrentTextLayerToSelection() {
       return selection.error;
     }
   }
-  var wasPoint = _textLayerIsPointText();
+  var wasPoint = state.resize && _textLayerIsPointText();
   var bounds = _getCurrentTextLayerBounds();
 
   if (state.resize && !wasPoint) {
@@ -4004,8 +4074,26 @@ function _alignPlacementMap(list) {
 // around them, as a work path. The user's selection is that bubble; without
 // one, each text gets the wand probes of the auto-centre. The panel cuts the
 // outlines into chambers (app_src/oneClick/alignPlan.js).
-function alignCapture() {
+function alignCapture(hint) {
   if (!documents.length) return jamJSON.stringify({ error: "doc" });
+  // planAlignment discards rectangular paths. In that case Align reads
+  // the marquee directly, without creating a work path or an undo state.
+  try {
+    var info = {};
+    var selection = _getCurrentSelectionBounds(info);
+    if (info.solid) return jamJSON.stringify({ texts: [], bubbles: [] });
+    // For a single text still on its paste centre, keepPastedTexts will
+    // use that centre regardless of the wand outline. Never skip a marquee.
+    if (!selection && hint && String(hint.documentId) === String(app.activeDocument.id)) {
+      var entries = _targetLayerEntries();
+      if (entries.length === 1 && entries[0].text && entries[0].id === hint.layerId) {
+        var box = _currentLayerBox();
+        if (box && Math.abs(box.xMid - hint.x) <= hint.tolerance && Math.abs(box.yMid - hint.y) <= hint.tolerance) {
+          return jamJSON.stringify({ documentId: hint.documentId, texts: [{ id: hint.layerId, box: box }], bubbles: [] });
+        }
+      }
+    }
+  } catch (selectionError) {}
   var read = _withTemporaryHistory("TypeR Read Bubble", _alignCaptureRun, { discardRedo: true });
   if (!read || read.error) return jamJSON.stringify({ error: (read && read.error) || "capture" });
   return jamJSON.stringify(read);
@@ -4024,8 +4112,8 @@ function _layerStackIndex(id) {
   }
 }
 
-function _alignReadOutline(probed) {
-  var bounds = _liveSelectionBounds();
+function _alignReadOutline(probed, bounds) {
+  if (!bounds) bounds = _liveSelectionBounds();
   if (!bounds) return null;
   _makeWorkPathFromSelection(2.0);
   var path = _smartReadWorkPath();
@@ -4035,6 +4123,7 @@ function _alignReadOutline(probed) {
 
 function _alignCaptureRun() {
   var docSize = _getDocumentPixelSize();
+  var selection = _liveSelectionBounds();
   var entries = _targetLayerEntries();
   var ids = [];
   var texts = [];
@@ -4042,13 +4131,13 @@ function _alignCaptureRun() {
   for (i = 0; i < entries.length; i++) {
     ids.push(entries[i].id);
     if (!entries[i].text) continue;
-    _selectLayerById(entries[i].id);
+    if (entries.length > 1) _selectLayerById(entries[i].id);
     var box = _currentLayerBox();
-    if (box) texts.push({ id: entries[i].id, index: _layerStackIndex(entries[i].id), box: box, sizePixels: _currentDisplayedTextPixels() });
+    if (box) texts.push({ id: entries[i].id, index: _layerStackIndex(entries[i].id), box: box, sizePixels: selection ? null : _currentDisplayedTextPixels() });
   }
   var bubbles = [];
-  if (_liveSelectionBounds()) {
-    var outline = _alignReadOutline();
+  if (selection) {
+    var outline = _alignReadOutline(false, selection);
     if (outline) {
       for (i = 0; i < texts.length; i++) outline.textIds.push(texts[i].id);
       bubbles.push(outline);
@@ -4065,7 +4154,7 @@ function _alignCaptureRun() {
           if (b.left === live.left && b.top === live.top && b.right === live.right && b.bottom === live.bottom) known = bubbles[j];
         }
         if (!known) {
-          known = _alignReadOutline(true);
+          known = _alignReadOutline(true, live);
           if (!known) continue;
           bubbles.push(known);
         }
@@ -4074,7 +4163,6 @@ function _alignCaptureRun() {
     });
   }
   if (ids.length > 1) _selectLayersById(ids);
-  else if (ids.length) _selectLayerById(ids[0]);
   return {
     documentId: app.activeDocument.id,
     width: docSize.width,
@@ -5004,7 +5092,8 @@ function _getSelectionChanged(modeReset) {
     var keyboardState = ScriptUI.environment && ScriptUI.environment.keyboardState;
     var shiftPressed = !!(keyboardState && keyboardState.shiftKey);
 
-    var rawSelection = _getCurrentSelectionBounds();
+    var info = {};
+    var rawSelection = _getCurrentSelectionBounds(info);
     if (!rawSelection) {
       monitor.multiWarnBounds = null;
       return jamJSON.stringify({ noChange: true, shiftKey: shiftPressed });
@@ -5131,7 +5220,7 @@ function _getSelectionChanged(modeReset) {
     // Stored multi-bubble selections only retain bounds, so clean a newly
     // captured selection while its real outline is still available.
     var payloadBounds = merged;
-    if (merged.length === 1) {
+    if (merged.length === 1 && !info.solid) {
       var openedBounds = _withTemporaryHistory("TypeR Selection Capture", function () {
         return _getAdaptiveOpenedSelectionBounds(merged[0]);
       });

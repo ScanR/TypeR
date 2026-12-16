@@ -101,6 +101,12 @@ const bubble = (textIds) => ({ selectionBounds: boundsOf(outline), rawPath: path
     bubbles: [{ selectionBounds: boundsOf(oval), rawPath: pathOf([oval]), textIds: [7, 8] }],
   });
   assert.deepStrictEqual(single.map((p) => p.id), [7, 8]);
+  const fromMask = planAlignment({
+    ...page,
+    texts: [{ id: 7, index: 1, box: boxAt(450, 400, 200, 80) }, { id: 8, index: 2, box: boxAt(450, 470, 200, 60) }],
+    bubbles: [{ selectionBounds: boundsOf(oval), ellipse: true, textIds: [7, 8] }],
+  });
+  assert.deepStrictEqual(fromMask, single, "A verified mask and the CEP oval path have the same placements");
   single.forEach((p) => {
     assert.ok(Math.abs(p.rect.xMid - 450) < 0.5 && Math.abs(p.rect.yMid - 400) < 0.5, "the oval's centre: " + p.rect.xMid + ", " + p.rect.yMid);
     assert.ok(p.rect.left >= 199 && p.rect.right <= 701 && p.rect.top >= 239 && p.rect.bottom <= 561, "the oval's box");
@@ -183,10 +189,12 @@ const bubble = (textIds) => ({ selectionBounds: boundsOf(outline), rawPath: path
 
 // A text the smart paste just centred stays on that centre (pasteTargets.js)
 {
-  const { rememberPasteTargets, keepPastedTexts, forgetPasteTargets } = load("app_src/oneClick/pasteTargets.js");
+  const { rememberPasteTargets, keepPastedTexts, forgetPasteTargets, alignHint } = load("app_src/oneClick/pasteTargets.js");
   const rect = { left: 300, top: 250, right: 600, bottom: 550, width: 300, height: 300, xMid: 452, yMid: 398 };
   const capture = (box, documentId = 7) => ({ documentId, texts: [{ id: 21, index: 1, box }] });
   rememberPasteTargets(7, [21, 22], [{ x: 450, y: 400 }, null]);
+  assert.deepStrictEqual(alignHint(false), { documentId: 7, layerId: 21, x: 450, y: 400, tolerance: 1 });
+  assert.strictEqual(alignHint(true), null, "resize always needs the current outline");
   // Still where the paste put it (whole-pixel bounds: half a pixel off)
   const still = boxAt(450.5, 399.5, 120, 60);
   assert.deepStrictEqual(keepPastedTexts(capture(still), [{ id: 21, rect }], false), [{ id: 21, rect: { ...rect, xMid: 450, yMid: 400 } }], "Align's other reading of the bubble is left out");
@@ -220,12 +228,14 @@ const bubble = (textIds) => ({ selectionBounds: boundsOf(outline), rawPath: path
   rememberPasteTargets(undefined, [1], [{ x: 1, y: 1 }]);
   rememberPasteTargets(7, null, null);
   forgetPasteTargets();
+  assert.strictEqual(alignHint(false), null);
   assert.deepStrictEqual(keepPastedTexts(capture(still), [{ id: 21, rect }], false), [{ id: 21, rect }]);
   // The oldest centres go first
   for (let i = 0; i < 450; i++) rememberPasteTargets(7, [1000 + i], [{ x: 450, y: 400 }]);
   assert.deepStrictEqual(keepPastedTexts({ documentId: 7, texts: [{ id: 1000, box: still }] }, [], false), []);
   assert.strictEqual(keepPastedTexts({ documentId: 7, texts: [{ id: 1449, box: still }] }, [], false).length, 1);
   forgetPasteTargets();
+  assert.strictEqual(alignHint(false), null);
 }
 
 // Garbage in: nothing placed, nothing thrown

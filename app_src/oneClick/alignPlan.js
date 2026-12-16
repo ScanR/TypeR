@@ -20,7 +20,7 @@
 
 import { buildBubblePlan, isAxisRectangle, subpathsFromDescriptor } from "./bubblePlan";
 import { deriveDoubleSibling, deriveTriplePlans } from "./connected";
-import { clearGeometryCaches, contains } from "./geometry";
+import { area, clearGeometryCaches, contains, flatten } from "./geometry";
 
 const centreOf = (b) => ({ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 });
 
@@ -123,6 +123,24 @@ const rectOf = (selection) => ({
   yMid: selection.yMid,
 });
 
+// On CEP the selection comes through a work path fitted to within 2 px.
+// Check the whole curve and the enclosed area, never just its bounding box.
+const ovalPath = (paths, bounds) => {
+  if (paths.length !== 1 || !paths[0].closed || paths[0].contour.length > 256) return false;
+  const rx = (bounds.right - bounds.left) / 2;
+  const ry = (bounds.bottom - bounds.top) / 2;
+  const short = Math.min(rx, ry);
+  if (short < 16 || Math.max(rx, ry) > 2 * short) return false;
+  const polygon = flatten(paths[0].contour);
+  if (Math.abs(area(polygon) / (Math.PI * rx * ry) - 1) > 0.025) return false;
+  const tolerance = Math.min(0.04, 2 / short);
+  return polygon.every(([x, y]) => {
+    const dx = (x - bounds.left) / rx - 1;
+    const dy = (y - bounds.top) / ry - 1;
+    return Math.abs(Math.sqrt(dx * dx + dy * dy) - 1) <= tolerance;
+  });
+};
+
 export const planAlignment = (capture, readingOrder) => {
   const placements = [];
   if (!capture || !Array.isArray(capture.texts) || !Array.isArray(capture.bubbles)) return placements;
@@ -133,7 +151,7 @@ export const planAlignment = (capture, readingOrder) => {
   });
   const placed = {};
   capture.bubbles.forEach((bubble) => {
-    if (!bubble || !bubble.rawPath || !validBox(bubble.selectionBounds) || isAxisRectangle(bubble.rawPath)) return;
+    if (!bubble || !validBox(bubble.selectionBounds) || isAxisRectangle(bubble.rawPath)) return;
     const texts = (bubble.textIds || []).map((id) => byId[id]).filter((text) => text && !placed[text.id]);
     if (!texts.length) return;
     texts.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
@@ -150,7 +168,19 @@ export const planAlignment = (capture, readingOrder) => {
     };
     let chambers;
     try {
-      chambers = plansOf(input, subpathsFromDescriptor(bubble.rawPath, input.resolution), texts);
+      const paths = bubble.rawPath ? subpathsFromDescriptor(bubble.rawPath, input.resolution) : [];
+      if (!bubble.probed && (bubble.ellipse === true || ovalPath(paths, input.selectionBounds))) {
+        const rect = { ...input.selectionBounds };
+        rect.xMid = (rect.left + rect.right) / 2;
+        rect.yMid = (rect.top + rect.bottom) / 2;
+        texts.forEach((text) => {
+          placed[text.id] = true;
+          placements.push({ id: text.id, rect: rectOf(rect) });
+        });
+        return;
+      }
+      if (!paths.length) return;
+      chambers = plansOf(input, paths, texts);
     } catch (unreadable) {
       chambers = null;
     }
