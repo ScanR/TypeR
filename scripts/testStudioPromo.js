@@ -61,6 +61,51 @@ assert.deepStrictEqual(
 
 console.log("Studio promo tests passed");
 
+const profile = {};
+const { canStartStudioPromo, waitForStudioPromo } = require("./helpers/loadAppModule")({
+  "./utils": { readStorage: key => profile[key], writeToStorage: values => Object.assign(profile, values) },
+})("app_src/studioPromoStartup.js");
+assert.strictEqual(canStartStudioPromo(true, false), true, "existing user without a launch counter");
+assert.strictEqual(canStartStudioPromo(true, true), false, "skip the whole What's New session");
+assert.strictEqual(canStartStudioPromo(true, false), true, "next launch after What's New");
+assert.strictEqual(canStartStudioPromo(false, true), false, "walkthrough");
+assert.strictEqual(canStartStudioPromo(true, false), false, "second launch");
+assert.strictEqual(canStartStudioPromo(true, false), true, "third launch");
+profile.studioPromoOff = true;
+assert.strictEqual(canStartStudioPromo(true, false), false);
+
+// Collapsing the panel or opening a modal cancels the entire countdown.
+const originalTimers = { setTimeout, clearTimeout };
+let visibility, timer, views = 0;
+global.document = {
+  hidden: true,
+  addEventListener(name, fn) { assert.strictEqual(name, "visibilitychange"); visibility = fn; },
+  removeEventListener(name, fn) { assert.strictEqual(fn, visibility); visibility = null; },
+};
+global.setTimeout = (fn, delay) => { assert.strictEqual(delay, 5000); timer = fn; return fn; };
+global.clearTimeout = id => { if (id === timer) timer = null; };
+try {
+  const cancel = waitForStudioPromo(() => views++);
+  assert.ok(!timer);
+  document.hidden = false;
+  visibility();
+  assert.ok(timer);
+  document.hidden = true;
+  visibility();
+  assert.ok(!timer);
+  document.hidden = false;
+  visibility();
+  cancel();
+  assert.ok(!timer && !visibility);
+  waitForStudioPromo(() => views++);
+  timer();
+  assert.strictEqual(views, 1);
+  assert.ok(!visibility);
+} finally {
+  Object.assign(global, originalTimers);
+  delete global.document;
+}
+
 const campaign = (enabled, id = 2) => parseStudioPromo({ studioPromo: {
   enabled: true, id: 1, experiment: { enabled, id },
 } });
@@ -93,12 +138,16 @@ const load = require("./helpers/loadAppModule")({
     return Promise.resolve("");
   } },
 });
-const { prepareStudioExperiment, reportStudioPromo } = load("app_src/studioPromoExperiment.js");
+const { prepareStudioExperiment, reportStudioPromo, discoverStudio, hasDiscoveredStudio } = load("app_src/studioPromoExperiment.js");
+assert.strictEqual(hasDiscoveredStudio(), false);
+assert.deepStrictEqual(discoverStudio(), { manual: true, variant: "D" });
+assert.strictEqual(hasDiscoveredStudio(), true);
 const first = prepareStudioExperiment(campaign(true));
 assert.deepStrictEqual(prepareStudioExperiment(campaign(true)), first);
 assert.strictEqual(requests.length, 0);
 reportStudioPromo(first, "view");
 reportStudioPromo(first, "close");
+assert.deepStrictEqual(discoverStudio(), { manual: true, variant: first.variant });
 assert.strictEqual(prepareStudioExperiment(campaign(true)), null);
 const afterWeek = Date.now() + STUDIO_PROMO_REMIND_MS;
 const reminder = prepareStudioExperiment(campaign(true), afterWeek);
@@ -111,6 +160,8 @@ assert.deepStrictEqual(requests, ["view", "close", "view", "download"].map((acti
   campaign: 2, variant: first.variant, token: first.token, round: i < 2 ? 1 : 2, action,
 })));
 reportStudioPromo(prepareStudioExperiment(campaign(true, 3)), "later", true);
+assert.strictEqual(hasDiscoveredStudio(), true, "the dot stays dismissed across campaigns");
+assert.ok(discoverStudio().manual, "the footer still works after opting out");
 assert.strictEqual(prepareStudioExperiment(campaign(true, 4)), null);
 delete global.window;
 
@@ -118,11 +169,13 @@ delete global.window;
 const React = require("react");
 const locale = Object.fromEntries(fs.readFileSync(path.join(rootDir, "locale/messages.properties"), "utf8")
   .split(/\r?\n/).filter(line => line.includes("=")).map(line => line.split("=")));
-for (const variant of ["B", "D"]) {
+for (const mode of ["B", "D", "manual"]) {
+  const manual = mode === "manual";
+  const variant = manual ? "D" : mode;
   const events = [];
   const opened = [];
-  const test = variant === "D";
-  const modalData = { variant, test, experiment: test ? undefined : first };
+  const test = mode === "D";
+  const modalData = { variant, test, manual, experiment: test || manual ? undefined : first };
   const ui = require("./helpers/loadAppModule")({
     "./studioPromo.scss": {}, "../../assets/typer-studio-preview.jpg": "", "../../assets/typer-logo-64.png": "",
     "../../context": { useContext: () => ({ state: { modalData }, dispatch: () => {} }) },
@@ -140,7 +193,8 @@ for (const variant of ["B", "D"]) {
   assert.ok(html.includes(locale["studioPromoPitch" + variant]));
   assert.strictEqual(html.includes("studio-promo-challenge"), variant === "D");
   assert.ok(html.includes("<span>Linux</span>"), "Studio lists Linux in variant " + variant);
-  const actions = tree.props.children.find(child => child.props.className.includes("studio-promo-actions"));
+  assert.strictEqual(html.includes("studio-promo-footer"), !manual);
+  const actions = tree.props.children.find(child => child && child.props.className.includes("studio-promo-actions"));
   const [primary, secondary] = actions.props.children;
   assert.ok(primary.props.className.includes("--cta"));
   assert.ok(primary.props.children.includes("Download for free"));
@@ -149,7 +203,7 @@ for (const variant of ["B", "D"]) {
   button.props.onClick();
   button.props.onClick();
   assert.deepStrictEqual(opened, [test ? loaded.exports.STUDIO_WEB_URL : "installer"]);
-  assert.deepStrictEqual(events, test ? [] : ["view", "download"]);
+  assert.deepStrictEqual(events, test || manual ? [] : ["view", "download"]);
   delete global.document;
 }
 console.log("Studio B/D campaign tests passed");

@@ -119,7 +119,7 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                     <FiGlobe size={14} /> {locale.studioPromoTry}
                 </button>
             </div>
-            <div className="app-modal-footer hostBrdTopContrast studio-promo-footer">
+            {!data.manual && <div className="app-modal-footer hostBrdTopContrast studio-promo-footer">
                 <label className="studio-promo-hide">
                     <input type="checkbox" checked={hideForGood} onChange={(e) => setHideForGood(e.target.checked)} />
                     <div className="settings-checkbox-custom"></div>
@@ -128,7 +128,7 @@ const StudioPromoModal = React.memo(function StudioPromoModal() {
                 <button type="button" className="topcoat-button--large--quiet" onClick={() => finish('later')}>
                     {locale.studioPromoLater}
                 </button>
-            </div>
+            </div>}
         </div>
     );
 });

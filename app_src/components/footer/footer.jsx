@@ -104,6 +104,8 @@ const useCompactModes = (actionsRef, modesRef, measureRef) => {
     if (typeof ResizeObserver === "function" && actionsRef.current && actionsRef.current.parentNode) {
       observer = new ResizeObserver(update);
       observer.observe(actionsRef.current.parentNode);
+      // The Studio label appears after the installation check resolves.
+      observer.observe(actionsRef.current);
       if (measureRef.current) observer.observe(measureRef.current);
     }
     return () => {

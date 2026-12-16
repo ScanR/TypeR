@@ -23,7 +23,13 @@ Placer ce fichier dans le dossier de stockage UXP ou à la racine de l’extensi
 2. Distribuer la version de TypeR qui comprend les deux messages. Les anciens panneaux ignorent le bloc `experiment`.
 3. Dans `TypeR-Site/public/studio-promo.json`, laisser `studioPromo.id` à 1 et `studioPromo.enabled` à true. Publier le site avec `studioPromo.experiment.enabled` à true et `studioPromo.experiment.id` à 2. Pour suspendre toutes les annonces, passer le commutateur extérieur à false. Désactiver uniquement le test redonne la main à l’annonce classique. Le panneau lit la configuration au démarrage.
 
-Le choix 50/50 et la réponse sont conservés dans le fichier local `storage_studioPromoBD` commun aux profils de l’installation. Une nouvelle campagne doit avoir un nouvel identifiant. Le premier lancement, Studio lui-même, les installations de Studio détectées et les utilisateurs ayant coché « Ne plus afficher » sont exclus. Fermer ou reporter autorise un seul rappel après sept jours.
+Le choix 50/50 et la réponse sont conservés dans le fichier local `storage_studioPromoBD` commun aux profils de l’installation. Une nouvelle campagne doit avoir un nouvel identifiant.
+
+## Quand la présentation apparaît
+
+L’annonce automatique est possible à partir du troisième lancement pour les nouveaux utilisateurs. Les utilisateurs existants qui voient les nouveautés au démarrage doivent rouvrir le panneau avant de voir la pub. Le panneau doit rester visible cinq secondes sans autre fenêtre ouverte. Fermer ou reporter autorise un seul rappel après sept jours. La présentation automatique est désactivée dans Studio, quand Studio est installé ou quand l’utilisateur a coché « Ne plus afficher ».
+
+Sans Studio, le bouton « Découvrir Studio » du bas rouvre la présentation même hors ligne. Sous 400 px, seul le logo reste visible. Le point bleu disparaît au premier clic. L’ouverture manuelle reprend la variante attribuée ou affiche D par défaut. Elle annule l’affichage automatique pour ce lancement. Ses vues et ses clics sont exclus des statistiques et ne changent pas le rappel. Une fois Studio installé, le bouton sert à y ouvrir les pages Photoshop.
 
 ## Résultats
 

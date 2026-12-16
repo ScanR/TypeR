@@ -1,12 +1,14 @@
 // The footer's Open in TypeR Studio button and its dialog (openInStudio.js
-// does the work). Without TypeR Studio, the same dialog offers to download it.
+// does the work). Without Studio, the button opens the full presentation.
 
 import React from "react";
-import { FiExternalLink, FiDownload } from "react-icons/fi";
-import { locale, openUrl, readStorage, writeToStorage } from "../../utils";
+import { FiExternalLink } from "react-icons/fi";
+import { locale, readStorage, writeToStorage } from "../../utils";
 import { useContext } from "../../context";
+import { discoverStudio, hasDiscoveredStudio } from "../../studioPromoExperiment";
+import studioIcon from "../../assets/typer-studio-icon.png";
 import {
-  isStudioInstalled, launchStudio, listStudioDocuments, saveForStudio, studioDownloadUrl, writeStudioRequest,
+  isStudioInstalled, launchStudio, listStudioDocuments, saveForStudio, writeStudioRequest,
 } from "../../openInStudio";
 
 const STORAGE_KEY = "openInStudio";
@@ -56,10 +58,21 @@ const StudioDialog = ({ title, icon, children, okLabel, onOk, onCancel }) => {
 const OpenInStudioButton = React.memo(function OpenInStudioButton() {
   const context = useContext(() => NOTHING);
   const [dialog, setDialog] = React.useState(null);
+  const [installed, setInstalled] = React.useState(null);
+  const [discovered, setDiscovered] = React.useState(hasDiscoveredStudio);
   const [choice, setChoice] = React.useState({ documents: "one", script: false });
   const busy = React.useRef(false);
-  const label = locale.footerStudio || "Open in TypeR Studio";
+  const discover = locale.footerDiscoverStudio || "Discover {studio}";
+  const label = installed === false ? fill(discover, { studio: "TypeR Studio" }) : locale.footerStudio || "Open in TypeR Studio";
   const notice = (text) => context.dispatch({ type: "showNotice", text, kind: "warning" });
+
+  React.useEffect(() => {
+    let active = true;
+    isStudioInstalled().then(value => {
+      if (active) setInstalled(current => current === null ? value : current);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   // The script of the open tab, or null when it's empty
   const currentScript = () => {
@@ -89,8 +102,13 @@ const OpenInStudioButton = React.memo(function OpenInStudioButton() {
     if (busy.current) return;
     busy.current = true;
     try {
-      if (!(await isStudioInstalled())) {
-        setDialog({ missing: true });
+      // Studio can be installed while the panel stays open.
+      const available = await isStudioInstalled();
+      setInstalled(available);
+      if (!available) {
+        if (context.getState().modalType) return;
+        setDiscovered(true);
+        context.dispatch({ type: "setModal", modal: "studioPromo", data: discoverStudio() });
         return;
       }
       const documents = await listStudioDocuments();
@@ -99,8 +117,8 @@ const OpenInStudioButton = React.memo(function OpenInStudioButton() {
         return;
       }
       const script = currentScript();
-      // Nothing to ask: one document and no script
-      if (documents.length < 2 && !script) {
+      // If the button still said Discover, confirm before saving anything.
+      if (documents.length < 2 && !script && installed !== false) {
         await send(documents, null);
         return;
       }
@@ -117,10 +135,7 @@ const OpenInStudioButton = React.memo(function OpenInStudioButton() {
   const confirm = async () => {
     const shown = dialog;
     setDialog(null);
-    if (!shown || shown.missing) {
-      openUrl(studioDownloadUrl());
-      return;
-    }
+    if (!shown) return;
     writeToStorage({ [STORAGE_KEY]: { documents: choice.documents, script: shown.script ? choice.script : (readStorage(STORAGE_KEY) || {}).script === true } });
     const active = shown.documents.filter((doc) => doc.active);
     const documents = choice.documents === "all" || shown.documents.length < 2 ? shown.documents : (active.length ? active : shown.documents.slice(0, 1));
@@ -134,23 +149,19 @@ const OpenInStudioButton = React.memo(function OpenInStudioButton() {
 
   return (
     <React.Fragment>
-      <button type="button" className="footer-icon-button" title={label} aria-label={label} onClick={start}>
-        <FiExternalLink size={14} />
+      <button type="button" className={"footer-icon-button" + (installed === false ? " footer-discover" : "")}
+        title={label} aria-label={label} onClick={start}>
+        {installed === false ? (
+          <React.Fragment>
+            <span className="footer-discover-icon">
+              <img src={studioIcon} alt="" />
+              {!discovered && <span className="footer-discover-dot" />}
+            </span>
+            <span className="footer-discover-label">{fill(discover, { studio: "Studio" })}</span>
+          </React.Fragment>
+        ) : <FiExternalLink size={14} />}
       </button>
-      {dialog && dialog.missing && (
-        <StudioDialog
-          title={locale.studioMissingTitle || "TypeR Studio is not installed"}
-          icon={<FiDownload size={26} />}
-          okLabel={locale.studioDownload || "Download TypeR Studio"}
-          onOk={confirm}
-          onCancel={close}
-        >
-          <div className="settings-confirm-text">
-            {locale.studioMissing || "TypeR Studio, the desktop app, opens your pages with TypeR's tools. Install it, then use this button again."}
-          </div>
-        </StudioDialog>
-      )}
-      {dialog && !dialog.missing && (
+      {dialog && (
         <StudioDialog title={label} icon={<FiExternalLink size={26} />} okLabel={locale.studioOpenOk || "Open"} onOk={confirm} onCancel={close}>
           <div className="settings-confirm-text">
             {locale.studioNote || "Unsaved changes are saved first. Documents without a Photoshop file yet are saved as PSD in a folder you choose."}
