@@ -2,8 +2,10 @@ import "./tabBar.scss";
 
 import React from "react";
 import { DetachButton } from "../../panelParts";
-import { FiPlus, FiX, FiAlertTriangle, FiXCircle, FiSearch } from "react-icons/fi";
+import { ContextMenu, menuAnchor } from "../contextMenu";
+import { FiFileText, FiPlus, FiX, FiAlertTriangle, FiXCircle, FiSearch } from "react-icons/fi";
 
+import { importScript } from "../../scriptImport";
 import { locale } from "../../utils";
 import { useContext } from "../../context";
 import { findHint, findShortcutKeys, requestScriptFind } from "../../scriptFind";
@@ -117,30 +119,8 @@ const TabBar = React.memo(function TabBar() {
   // Right-click: on a tab, or on the strip around them; { tab, x, y, doc }
   const [menu, setMenu] = React.useState(null);
   const closeMenu = React.useCallback(() => setMenu(null), []);
-  const openMenu = (e, tab) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setMenu({ tab, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument });
-  };
-  React.useEffect(() => {
-    if (!menu) return undefined;
-    const closeOnEscape = (e) => {
-      if (e.key === "Escape") closeMenu();
-    };
-    // The script can be shown in a window of its own (panelParts.js)
-    const doc = menu.doc || document;
-    const view = doc.defaultView || window;
-    doc.addEventListener("mousedown", closeMenu);
-    doc.addEventListener("keydown", closeOnEscape);
-    view.addEventListener("blur", closeMenu);
-    view.addEventListener("resize", closeMenu);
-    return () => {
-      doc.removeEventListener("mousedown", closeMenu);
-      doc.removeEventListener("keydown", closeOnEscape);
-      view.removeEventListener("blur", closeMenu);
-      view.removeEventListener("resize", closeMenu);
-    };
-  }, [menu, closeMenu]);
+  const openMenu = (event, tab) => setMenu({ ...menuAnchor(event), tab });
+  const importFile = () => importScript(context, locale.quickImport, locale.quickReadError);
   const menuAction = (run) => () => {
     setMenu(null);
     run();
@@ -212,7 +192,7 @@ const TabBar = React.memo(function TabBar() {
             onDoubleClick={() => startRename(tab)}
             onContextMenu={(e) => openMenu(e, tab)}
             // Long names are truncated in narrow tabs: the tooltip shows the full name above the hint.
-            title={[tab.name, locale.tabRenameHint || "Double-click to rename, drag to reorder", locale.tabMenuHint || "Right-click to close the other tabs or all of them"].filter(Boolean).join("\n")}
+            title={[tab.name, locale.tabRenameHint || "Double-click to rename, drag to reorder", locale.tabMenuHint, locale.quickImport].filter(Boolean).join("\n")}
           >
             {(tab.images || []).length ? (
               <span className="tab-bar-sync-dot" title={locale.tabSynced || "PSDs are synced to this tab"} />
@@ -253,16 +233,12 @@ const TabBar = React.memo(function TabBar() {
         <DetachButton part="text" />
       </div>
       {menu && (
-        <div
-          className="style-context-menu hostBgdLight hostBrdContrast"
-          role="menu"
-          style={{
-            left: Math.max(4, Math.min(menu.x, ((menu.doc && menu.doc.defaultView) || window).innerWidth - 196)),
-            top: Math.max(4, Math.min(menu.y, ((menu.doc && menu.doc.defaultView) || window).innerHeight - (menu.tab ? 112 : 46))),
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
+        <ContextMenu anchor={menu} close={closeMenu}>
+          <button type="button" role="menuitem" onClick={menuAction(importFile)}>
+            <FiFileText size={15} />
+            <span>{locale.quickImport}</span>
+          </button>
+          <div className="style-context-menu-separator" />
           {menu.tab && (
             <React.Fragment>
               <button type="button" role="menuitem" onClick={menuAction(() => closeTab(null, menu.tab))}>
@@ -279,7 +255,7 @@ const TabBar = React.memo(function TabBar() {
             <FiXCircle size={15} />
             <span>{locale.tabCloseAll || "Close All Tabs"}</span>
           </button>
-        </div>
+        </ContextMenu>
       )}
       {closing && (
         <div className="settings-confirm-overlay" onClick={() => setClosing(null)}>

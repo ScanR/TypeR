@@ -1,3 +1,4 @@
+import { quickHint, useQuickActions } from "../quickActions";
 import "./previewBlock.scss";
 
 import React from "react";
@@ -120,6 +121,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     uiVisible.previewAlignButton !== false ||
     uiVisible.previewSizeControls !== false;
   const batchTrackingEnabled = context.state.inlineTextShapeR && uiVisible.previewWidget !== false;
+  const quick = useQuickActions(context);
   const [textShapeREngine, setTextShapeREngine] = React.useState(null);
   React.useEffect(() => {
     if (!context.state.inlineTextShapeR || uiVisible.previewWidget === false || textShapeREngine) return undefined;
@@ -1250,6 +1252,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
   const textDirection = context.state.direction === "rtl" ? "rtl" : "ltr";
   return (
     <React.Fragment>
+      {quick.popup}
       <style type="text/css">{fontPreviewRegistry.css}</style>
       <PanelPart part="actions" inner="preview-block">
       <div className="preview-top">
@@ -1305,12 +1308,12 @@ const PreviewBlock = React.memo(function PreviewBlock() {
         )}
         {showPreviewMainControls && <div className="preview-top_main-controls">
           {uiVisible.previewCreateButton !== false && (
-            <button data-tour="paste" className={"preview-top_big-btn preview-top_big-btn--small topcoat-button--large--cta" + (context.state.keepSizeHeld ? " m-keep-size" : "")} title={`${withShortcutHint(
+            <button data-tour="paste" onContextMenu={quick.open("paste")} aria-haspopup="menu" className={"preview-top_big-btn preview-top_big-btn--small topcoat-button--large--cta" + (context.state.keepSizeHeld ? " m-keep-size" : "")} title={`${withShortcutHint(
               context.state.multiBubbleMode && context.state.storedSelections && context.state.storedSelections.length > 0
                 ? (locale.multiBubbleCreateLayersDescr || "Paste {count} text layer(s)").replace("{count}", context.state.storedSelections.length)
                 : locale.createLayerDescr,
               context.state.shortcut.add
-            )}\n${withShortcutHint(locale.shortcut_keepTextSizeDescr || "Hold to keep the selected text layer size", context.state.shortcut.keepTextSize)}`} onClick={createLayer}>
+            )}\n${withShortcutHint(locale.shortcut_keepTextSizeDescr || "Hold to keep the selected text layer size", context.state.shortcut.keepTextSize)}${quickHint("paste")}`} onClick={createLayer}>
               <AiOutlineBorderInner size={18} /> {locale.createLayer}
               {context.state.keepSizeHeld && (
                 <span className="keep-size-badge" title={locale.shortcut_keepTextSize}>
@@ -1320,7 +1323,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
             </button>
           )}
           {uiVisible.previewAlignButton !== false && (
-            <button data-tour="align" className="preview-top_big-btn preview-top_big-btn--small topcoat-button--large" title={withShortcutHint(locale.alignLayerDescr, context.state.shortcut.center)} onClick={handleAlignLayer}>
+            <button data-tour="align" onContextMenu={quick.open("align")} aria-haspopup="menu" className="preview-top_big-btn preview-top_big-btn--small topcoat-button--large" title={withShortcutHint(locale.alignLayerDescr, context.state.shortcut.center) + quickHint("align")} onClick={handleAlignLayer}>
               <MdCenterFocusWeak size={18} /> {locale.alignLayer}
             </button>
           )}

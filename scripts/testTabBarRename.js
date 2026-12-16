@@ -26,8 +26,9 @@ const context = {
 const load = require('./helpers/loadAppModule')({
   react: hooks,
   './tabBar.scss': {},
-  'react-icons/fi': { FiPlus: 'i', FiX: 'i', FiAlertTriangle: 'i', FiXCircle: 'i' },
-  '../../utils': { locale: {} },
+  '../../scriptImport': {},
+  'react-icons/fi': { FiPlus: 'i', FiSearch: 'i', FiFileText: 'i', FiX: 'i', FiAlertTriangle: 'i', FiXCircle: 'i' },
+  '../../utils': { locale: { quickImport: 'Import script', tabMenuHint: 'Right-click to close the other tabs or all of them' } },
   '../../context': { useContext: () => context },
 });
 const TabBar = load('app_src/components/tabBar/tabBar.jsx').default;
@@ -128,7 +129,7 @@ assert.strictEqual(tabNode(render(), 't1').props.draggable, false, 'A single tab
 
 // Truncated names: hovering a tab shows its full name, then the hint.
 context.state.tabs = [{ id: 't1', name: 'Chapter 12 - The very long name' }];
-assert.strictEqual(tabNode(render(), 't1').props.title, 'Chapter 12 - The very long name\nDouble-click to rename, drag to reorder\nRight-click to close the other tabs or all of them');
+assert.strictEqual(tabNode(render(), 't1').props.title, 'Chapter 12 - The very long name\nDouble-click to rename, drag to reorder\nRight-click to close the other tabs or all of them\nImport script');
 context.state.tabs = [{ id: 't1', name: 'One' }];
 
 // A plain blur still saves.
@@ -149,15 +150,15 @@ assert.ok(closeCross(render(), 't1'), 'A last tab with a script can be closed');
 // Right-click on a tab: Close tab, Close Other Tabs, Close All Tabs
 const closeActions = () => actions.filter((action) => action.type === 'deleteTab' || action.type === 'closeTabs');
 const menuEvent = () => ({ clientX: 10, clientY: 10, preventDefault() {}, stopPropagation() {}, currentTarget: { ownerDocument: { defaultView: { innerWidth: 400, innerHeight: 300 } } } });
-const menuItems = (tree) => nodes(find(tree, 'style-context-menu hostBgdLight hostBrdContrast')).filter((node) => node.props && node.props.role === 'menuitem');
+const menuItems = (tree) => nodes(tree).filter((node) => node.props && node.props.role === 'menuitem');
 const label = (item) => nodes(item.props.children).find((node) => node.type === 'span').props.children;
 const confirmButton = (tree) => find(tree, 'topcoat-button--large--cta settings-confirm-danger');
 context.state.tabs = [{ id: 't1', name: 'One', text: 'Hello' }, { id: 't2', name: 'Two', text: '' }, { id: 't3', name: 'Three', text: '' }];
 tabNode(render(), 't2').props.onContextMenu(menuEvent());
 let items = menuItems(render());
-assert.deepStrictEqual(items.map(label), ['Close tab', 'Close Other Tabs', 'Close All Tabs']);
+assert.deepStrictEqual(items.map(label), ['Import script', 'Close tab', 'Close Other Tabs', 'Close All Tabs']);
 // Closing the others loses One's script: asked once first
-items[1].props.onClick();
+items[2].props.onClick();
 assert.strictEqual(menuItems(render()).length, 0, 'A choice closes the menu');
 assert.strictEqual(closeActions().length, 0, 'A script is never lost without asking');
 assert.strictEqual(confirmButton(render()).props.children, 'Close Other Tabs');
@@ -167,26 +168,26 @@ assert.strictEqual(confirmButton(render()), undefined);
 
 // Close the others of the only tab with a script: nothing to lose, no question
 tabNode(render(), 't1').props.onContextMenu(menuEvent());
-menuItems(render())[1].props.onClick();
+menuItems(render())[2].props.onClick();
 assert.deepStrictEqual(closeActions().pop(), { type: 'closeTabs', keepId: 't1' });
 assert.strictEqual(confirmButton(render()), undefined);
 
-// Right-click beside the tabs: only Close All Tabs, which asks, and Cancel keeps everything
+// Right-click beside the tabs: Import and Close All Tabs, which asks, and Cancel keeps everything
 list(render()).props.onContextMenu(menuEvent());
 items = menuItems(render());
-assert.deepStrictEqual(items.map(label), ['Close All Tabs']);
-items[0].props.onClick();
+assert.deepStrictEqual(items.map(label), ['Import script', 'Close All Tabs']);
+items[1].props.onClick();
 const before = closeActions().length;
 find(render(), 'topcoat-button--large').props.onClick();
 assert.strictEqual(closeActions().length, before, 'Cancel closes nothing');
 list(render()).props.onContextMenu(menuEvent());
-menuItems(render())[0].props.onClick();
+menuItems(render())[1].props.onClick();
 confirmButton(render()).props.onClick();
 assert.deepStrictEqual(closeActions().pop(), { type: 'closeTabs', keepId: null });
 
 // A single tab: Close Other Tabs has nothing to do
 context.state.tabs = [{ id: 't1', name: 'One', text: 'Hello' }];
 tabNode(render(), 't1').props.onContextMenu(menuEvent());
-assert.strictEqual(menuItems(render())[1].props.disabled, true);
+assert.strictEqual(menuItems(render())[2].props.disabled, true);
 
 console.log('Tab bar rename tests passed');

@@ -4932,9 +4932,81 @@ async function saveStudioDocuments(items) {
   });
 }
 
+// Context menu commands. Keep the adapters in sync with _quickRun in host.js.
+async function quickCopy(doc, data) {
+  const folder = await _fileEntry(data.folder);
+  const base = doc.name.replace(/\.[^.]+$/, "").replace(/[\\\/:*?"<>|]/g, "_") || "TypeR";
+  const format = data.format;
+  if (!["psd", "jpg", "png"].includes(format)) throw new Error("format");
+  let name = base + "." + format;
+  for (let n = 2; ; n++) {
+    try { await folder.getEntry(name); } catch (missing) { break; }
+    name = base + " (" + n + ")." + format;
+  }
+  const file = await folder.createFile(name, { overwrite: false });
+  if (format === "jpg") await doc.saveAs.jpg(file, { quality: data.quality }, true);
+  else if (format === "png") await doc.saveAs.png(file, {}, true);
+  else await doc.saveAs.psd(file, { layers: true }, true);
+  return { count: 1 };
+}
+
+async function quickRun(context, doc, data) {
+  const tools = {
+    docId: doc.id, id: _getActiveLayerId, read: _getLayerText, write: _setLayerText,
+    isText: _layerIsTextLayer, point: _textLayerIsPointText, convert: _changeToPointText, toBox: _changeToBoxText,
+    duplicate: _duplicateActiveLayer, remove: _deleteActiveLayer, move: _moveLayer, box: _currentLayerBox,
+    rename: (name) => play({ _obj: "set", _target: [TARGET_LAYER], to: { _obj: "layer", name } }),
+    select: _selectLayerById, selectAll: _selectLayersById, targets: _targetLayerEntries,
+    neighbours: _textNeighbours, resolution: _getDocumentResolution, page: _getDocumentPixelSize,
+    marks: _isPunctuationOnlyText, size: _displayedTextSize, withoutText: _withoutLettering,
+    probe: _probeBubble, outline: _alignReadOutline, plan: _textResizePlan, resize: _resizeTextRebuild, centre: _recentreOnBox,
+    selection: _liveSelectionBounds,
+    clean: (v) => require("./smartPaste").paintCleanup(doc, { currentSelection: true, fillRGB: { red: v, green: v, blue: v } }),
+  };
+  if (data.kind === "copy") return quickCopy(doc, data);
+  if (data.kind === "read") {
+    if (!_layerIsTextLayer()) throw new Error("layer");
+    const source = _getLayerText().layerText.textKey;
+    const lines = _textLayerIsPointText() ? source : await suspendHistory(context, "TypeR Read Shape", _readRenderedTextLines, { rollback: true });
+    return { docId: doc.id, layerId: _getActiveLayerId(), source, lines: lines || source };
+  }
+  const run = () => require("../../app_src/quickTools.jsxinc").run(tools, data);
+  return suspendHistory(context, "TypeR " + data.label, run, { rollback: data.kind === "scan" });
+}
+
+async function quickTool(data) {
+  return modal("TypeR", async (context) => {
+    const previous = hasDocument() ? activeDocument() : null;
+    let doc, opened = false, keep = false;
+    try {
+      if (data.path) {
+        const before = _openDocumentIds();
+        doc = _findOpenDocumentByPath(data.path) || await _openDocument(data.path);
+        opened = !before.includes(doc.id);
+      } else if (data.id) doc = Array.from(ps.app.documents).find((item) => item.id === data.id);
+      else doc = previous;
+      if (!doc) throw new Error("doc");
+      ps.app.activeDocument = doc;
+      const result = await quickRun(context, doc, data);
+      keep = data.kind === "sizes" && result.count;
+      return JSON.stringify(result);
+    } catch (error) {
+      return JSON.stringify({ error: String(error.message || error) });
+    } finally {
+      if (opened && !keep) {
+        try { await _closeWithoutSaving(doc); } catch (closeError) {}
+      }
+      if (previous) {
+        try { ps.app.activeDocument = previous; } catch (restoreError) {}
+      }
+    }
+  });
+}
+
 module.exports = {
   // evalScript surface, same names as host.js
   methods: {
+    quickTool,
     getUserFonts,
     reloadUserFonts: null, // provided by main.js (needs the ExtendScript bridge)
     getActiveLayerText,

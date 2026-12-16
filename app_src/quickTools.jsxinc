@@ -1,0 +1,218 @@
+// ES3 shared by ExtendScript and the UXP host. Photoshop does the measuring:
+// a font in an open document need not be available in the panel.
+(function (root) {
+  function pieces(text, letters) {
+    var parts = [], word = /\S+/g, match;
+    while ((match = word.exec(text))) {
+      var start = match.index, end = start + match[0].length;
+      if (!letters) {
+        parts.push([start, end]);
+        continue;
+      }
+      // Never tear a joined script or a combining sequence apart.
+      if (/[\u0600-\u0dff\u1780-\u17ff]/.test(match[0])) throw new Error("split");
+      while (start < end) {
+        var next = start;
+        do {
+          var code = text.charCodeAt(next++);
+          if (code >= 55296 && code <= 56319 && next < end) next++;
+          while (next < end && /[\u0300-\u036f\u0e31-\u0e3a\u0e47-\u0e4e\u3099\u309a\ufe00-\ufe0f]/.test(text.charAt(next))) next++;
+          if (next >= end || text.charCodeAt(next) !== 8205) break;
+          next++;
+        } while (next < end);
+        parts.push([start, next]);
+        start = next;
+      }
+    }
+    return parts;
+  }
+
+  // Map each new character back to its original style. Manual line breaks
+  // may insert/remove whitespace, but cannot rewrite words or flatten runs.
+  function reflow(params, text, offsets) {
+    var source = params.layerText;
+    var old = source.textKey, i, j;
+    if (!offsets) {
+      offsets = [];
+      if (old.replace(/\s/g, "") !== text.replace(/\s/g, "")) throw new Error("breaks");
+      j = 0;
+      for (i = 0; i < text.length; i++) {
+        if (!/\s/.test(text.charAt(i))) {
+          while (j < old.length && /\s/.test(old.charAt(j))) j++;
+          offsets.push(j++);
+        } else offsets.push(Math.max(0, j - 1));
+      }
+    }
+    function ranges(list, key) {
+      var out = [], index = 0, last = -1;
+      if (!list || !list.length) return out;
+      for (var k = 0; k < offsets.length; k++) {
+        while (index + 1 < list.length && list[index + 1].from <= offsets[k]) index++;
+        if (last !== index) {
+          var entry = { from: k, to: k + 1 };
+          entry[key] = list[index][key];
+          out.push(entry);
+          last = index;
+        } else out[out.length - 1].to = k + 1;
+      }
+      return out;
+    }
+    return { typeUnit: params.typeUnit, layerText: {
+      textKey: text, antiAlias: source.antiAlias || "antiAliasSmooth",
+      orientation: source.orientation || "horizontal",
+      textStyleRange: ranges(source.textStyleRange, "textStyle"),
+      paragraphStyleRange: ranges(source.paragraphStyleRange, "paragraphStyle")
+    } };
+  }
+
+  function slice(params, from, to, lines) {
+    var text = "", offsets = [];
+    for (var i = 0; i < lines; i++) { text += "\r"; offsets.push(0); }
+    for (var k = from; k < to; k++) offsets.push(k);
+    return reflow(params, text + params.layerText.textKey.slice(from, to), offsets);
+  }
+
+  function straight(layer) {
+    var shape = layer.textShape && layer.textShape[0];
+    if (layer.orientation === "vertical") return false;
+    if (shape && shape.orientation === "vertical") return false;
+    if (layer.warp && layer.warp.warpStyle && layer.warp.warpStyle !== "warpNone") return false;
+    var t = layer.transform;
+    return !t || !(Math.abs(t.xy) > 0.0001 || Math.abs(t.yx) > 0.0001 || t.xx < 0 || t.yy < 0);
+  }
+
+  function split(h, letters) {
+    var id = h.id();
+    var before = h.read();
+    if (!straight(before.layerText)) throw new Error("split");
+    // Make Photoshop materialize paragraph wraps on a duplicate.
+    h.duplicate();
+    if (!h.point() && !h.convert()) throw new Error("split");
+    var master = h.id(), params = h.read(), text = params.layerText.textKey;
+    // A paragraph box with hidden overflow can lose its tail on conversion.
+    // Abort the history step before replacing the original in that case.
+    if (text.replace(/\s/g, "") !== before.layerText.textKey.replace(/\s/g, "")) throw new Error("split");
+    var parts = pieces(text, letters);
+    if (parts.length < 2) throw new Error("split");
+    var ids = [], line = -1, lines = 0, end, box;
+    function measure(from, to, blanks) {
+      h.write(slice(params, from, to, blanks), true);
+      var bounds = h.box();
+      if (!bounds) throw new Error("split");
+      return bounds;
+    }
+    for (var i = 0; i < parts.length; i++) {
+      var from = parts[i][0], to = parts[i][1];
+      var start = text.lastIndexOf("\r", from) + 1;
+      h.select(master);
+      h.duplicate();
+      if (line !== start) {
+        line = start;
+        lines = text.slice(0, start).split("\r").length - 1;
+        end = text.indexOf("\r", from);
+        if (end < 0) end = text.length;
+        box = measure(start, end, 0);
+      }
+      // The advance to a word is the whole line minus its suffix. Using
+      // both ends shares kerning differences between adjacent letters.
+      var prefix = to === end ? box : measure(start, to, 0);
+      var suffix = from === start ? box : measure(from, end, 0);
+      var target = box.xMid + (prefix.width - suffix.width) / 2;
+      var row = lines ? measure(from, to, lines) : null;
+      var own = measure(from, to, 0);
+      var dx = target - own.xMid, dy = row ? row.yMid - own.yMid : 0;
+      if (dx || dy) h.move(dx, dy);
+      h.rename(text.slice(from, to));
+      ids.push(h.id());
+    }
+    h.select(master);
+    h.remove();
+    h.select(id);
+    h.remove();
+    h.selectAll(ids);
+    return { count: ids.length };
+  }
+
+  function scan(h) {
+    var entries = h.neighbours([], true), selected = h.targets(), texts = [];
+    var resolution = h.resolution(), page = h.page();
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i], picked = false;
+      for (var j = 0; j < selected.length; j++) if (entry.id === selected[j].id) picked = true;
+      if (entry.locked || !entry.box) continue;
+
+      h.select(entry.id);
+      var params = h.read();
+      if (!params || !straight(params.layerText)) continue;
+      var layer = params.layerText, ranges = layer.textStyleRange;
+      if (!ranges.length || !/\S/.test(layer.textKey) || h.marks(layer.textKey)) continue;
+      var size = h.size(params, resolution);
+      if (!(size.pixels > 0)) continue;
+      var font = ranges[0].textStyle.fontPostScriptName;
+      if (!font) continue;
+      texts.push({ selected: picked, resolution: resolution, id: entry.id, font: font, text: layer.textKey, box: entry.box, pixels: size.pixels, width: page.width });
+    }
+    h.withoutText(function () {
+      for (var k = 0; k < texts.length; k++) {
+        var item = texts[k];
+        var found = h.probe(item.box, item.pixels, [], page).best;
+        if (!found) continue;
+        try {
+          var outline = h.outline(true, found);
+          if (outline) {
+            item.room = found;
+            item.path = outline.rawPath;
+          }
+        } catch (pathError) {}
+      }
+    });
+    return { items: texts };
+  }
+
+  function applySizes(h, items) {
+    var selected = h.targets(), ids = [], resolution = h.resolution(), count = 0;
+    for (var i = 0; i < selected.length; i++) ids.push(selected[i].id);
+    for (var j = 0; j < items.length; j++) {
+      var item = items[j];
+      h.select(item.id);
+      var params = h.read();
+      if (!params || params.layerText.textKey !== item.text) throw new Error("changed");
+      var shown = h.size(params, resolution), box = h.box();
+      if (!box || Math.abs(shown.pixels - item.pixels) > 0.01 || params.layerText.textStyleRange[0].textStyle.fontPostScriptName !== item.font) throw new Error("changed");
+      var delta = shown.value * (item.target / shown.pixels - 1);
+      var plan = h.plan(params, delta, resolution);
+      if (!plan || !h.resize(params, plan, delta)) throw new Error("layer");
+      h.centre(box);
+      count++;
+    }
+    h.selectAll(ids);
+    return { count: count };
+  }
+
+  function run(h, data) {
+    if (data.kind === "scan") return scan(h);
+    if (data.kind === "sizes") return applySizes(h, data.items);
+    if (data.kind === "clean") {
+      if (!h.selection()) throw new Error("selection");
+      var targets = h.targets(), ids = [];
+      for (var k = 0; k < targets.length; k++) ids.push(targets[k].id);
+      h.clean(data.black ? 0 : 255);
+      h.selectAll(ids);
+      return { count: 1 };
+    }
+    if (!h.isText()) throw new Error("layer");
+    if (data.kind === "words" || data.kind === "letters") return split(h, data.kind === "letters");
+    if (data.kind !== "breaks" || h.id() !== data.layerId || h.docId !== data.docId) throw new Error("changed");
+    var params = h.read(), old = h.box(), point = h.point();
+    if (params.layerText.textKey !== data.source) throw new Error("changed");
+    var result = reflow(params, data.text.replace(/\r\n?|\n/g, "\r"));
+    if (!point && !h.convert()) throw new Error("layer");
+    h.write(result, true);
+    if (!point) h.toBox();
+    h.centre(old);
+    return { count: 1 };
+  }
+
+  root.typeRQuickTools = { run: run, pieces: pieces, reflow: reflow };
+  if (typeof module !== "undefined" && module.exports) module.exports = root.typeRQuickTools;
+})(this);

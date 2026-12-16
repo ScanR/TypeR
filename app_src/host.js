@@ -5420,10 +5420,119 @@ function openFile(path, autoClose) {
   }
 }
 
+// Context menu commands. Documents opened only to read or export are
+// closed again. Edited pages stay open, with one undo step per page.
+function _quickCopy(doc, data) {
+  var folder = new Folder(data.folder);
+  if (!folder.exists) throw new Error("folder");
+  var base = doc.name.replace(/\.[^.]+$/, "").replace(/[\\\/:*?"<>|]/g, "_") || "TypeR";
+  var ext = data.format;
+  var options;
+  if (ext === "jpg") {
+    options = new JPEGSaveOptions();
+    options.quality = data.quality;
+  } else if (ext === "psd") {
+    options = new PhotoshopSaveOptions();
+    options.layers = true;
+  } else if (ext === "png") options = new PNGSaveOptions();
+  else throw new Error("format");
+  var file = new File(folder.fsName + "/" + base + "." + ext);
+  for (var n = 2; file.exists; n++) file = new File(folder.fsName + "/" + base + " (" + n + ")." + ext);
+  doc.saveAs(file, options, true, Extension.LOWERCASE);
+  return { count: 1 };
+}
+
+function _quickRun(data) {
+  var doc = app.activeDocument;
+  var tools = {
+    docId: doc.id, id: _getActiveLayerId, read: function () { return jamText.getLayerText(); },
+    write: function (params) { jamText.setLayerText(params, true); },
+    isText: _layerIsTextLayer, point: _textLayerIsPointText, convert: _changeToPointText, toBox: _changeToBoxText,
+    duplicate: _duplicateActiveLayer, remove: _deleteActiveLayer, move: _moveLayer, box: _currentLayerBox,
+    rename: function (name) { doc.activeLayer.name = name; },
+    select: _selectLayerById, selectAll: _selectLayersById, targets: _targetLayerEntries,
+    neighbours: _textNeighbours, resolution: _getDocumentResolution, page: _getDocumentPixelSize,
+    marks: _isPunctuationOnlyText, size: _displayedTextSize, withoutText: _withoutLettering,
+    probe: _probeBubble, outline: _alignReadOutline, plan: _textResizePlan, resize: _resizeTextRebuild, centre: _recentreOnBox,
+    selection: _liveSelectionBounds,
+    clean: function (v) { _smartPaintCleanup({ currentSelection: true, fillRGB: { red: v, green: v, blue: v } }); }
+  };
+  var run = function () { return typeRQuickTools.run(tools, data); };
+  if (data.kind === "scan") return _withTemporaryHistory("TypeR Read Bubbles", run, { discardRedo: true });
+  if (data.kind === "copy") return _quickCopy(doc, data);
+  if (data.kind === "read") {
+    if (!_layerIsTextLayer()) throw new Error("layer");
+    var source = jamText.getLayerText().layerText.textKey;
+    var lines = jamJSON.parse(getRenderedTextLines()).text;
+    return { docId: doc.id, layerId: _getActiveLayerId(), source: source, lines: lines || source };
+  }
+  var previous = doc.activeHistoryState;
+  var result, failure;
+  var prior = _hostState.suspendedRun;
+  _hostState.suspendedRun = function () {
+    try { result = run(); } catch (error) { failure = error; }
+  };
+  try {
+    doc.suspendHistory("TypeR " + data.label, "_hostState.suspendedRun()");
+    if (failure) throw failure;
+    if (!result) throw new Error("action");
+    return result;
+  } catch (error) {
+    doc.activeHistoryState = previous;
+    throw error;
+  } finally { _hostState.suspendedRun = prior; }
+}
+
+function quickTool(data) {
+  var previous = null, doc = null, opened = false, keep = false, reply;
+  try { previous = app.activeDocument; } catch (noDoc) {}
+  var dialogs = app.displayDialogs;
+  try {
+    app.displayDialogs = DialogModes.NO;
+    if (data.path) {
+      var file = new File(data.path);
+      if (!file.exists) throw new Error("file");
+      for (var index = 0; index < app.documents.length; index++) {
+        try {
+          if (app.documents[index].fullName.fsName === file.fsName) {
+            doc = app.documents[index];
+            break;
+          }
+        } catch (unsaved) {}
+      }
+      if (!doc) {
+        var before = _openDocumentIds();
+        doc = app.open(file);
+        opened = !_wasAlreadyOpen(doc, before);
+      }
+    } else if (data.id) {
+      for (var i = 0; i < app.documents.length; i++) if (app.documents[i].id === data.id) doc = app.documents[i];
+    } else doc = previous;
+    if (!doc) throw new Error("doc");
+    app.activeDocument = doc;
+    var result = _quickRun(data);
+    keep = data.kind === "sizes" && result && result.count;
+    reply = jamJSON.stringify(result || { error: "action" });
+  } catch (error) {
+    reply = jamJSON.stringify({ error: String(error.message || error) });
+  } finally {
+    if (opened && !keep) {
+      try { doc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeError) {}
+    }
+    app.displayDialogs = dialogs;
+    // Even comparing a closed Photoshop document can abort ExtendScript.
+    if (previous) {
+      try { app.activeDocument = previous; } catch (restoreError) {}
+    }
+  }
+  return reply;
+}
+
 /* ================== Open in TypeR Studio ================== */
 
 // The open documents: [{ id, name, path, saved, active }]. An unsaved
 // document has no path.
+
 function getStudioDocuments() {
   var list = [];
   var active = null;
@@ -6143,7 +6252,7 @@ function _smartPaintCleanup(plan, cachedCleanId) {
   } else {
     cleanId = _smartCleanLayer();
   }
-  _smartSelectPolygon(plan.cleanupPolygon);
+  if (!plan.currentSelection) _smartSelectPolygon(plan.cleanupPolygon);
   if (plan.cleanupInset > 0) _modifySelectionBounds(-plan.cleanupInset);
   var rgb = plan.fillRGB || { red: 255, green: 255, blue: 255 };
   var colorDesc = new ActionDescriptor();

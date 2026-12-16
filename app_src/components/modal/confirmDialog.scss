@@ -117,3 +117,32 @@
     gap: 8px;
     font-size: 12px;
 }
+
+.quick-dialog {
+    max-height: calc(100% - 12px);
+    overflow: auto;
+    padding: 12px;
+    .settings-confirm-actions {
+        flex-wrap: wrap;
+        > button { min-width: 0; }
+    }
+    textarea {
+        box-sizing: border-box;
+        width: 100%;
+        height: 110px;
+        min-height: 48px;
+        max-height: 40vh;
+        resize: vertical;
+        text-align: center;
+        margin-bottom: 10px;
+        &[aria-invalid="true"] { border-color: #ef8060; }
+    }
+    .quick-formats {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        font-size: 12px;
+        label { display: flex; align-items: center; }
+    }
+    input[type="range"] { width: 100%; }
+}

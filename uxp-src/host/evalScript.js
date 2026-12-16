@@ -61,6 +61,7 @@ const LONG_CALL_TIMEOUT_MS = 10 * 60 * 1000;
 const CALL_TIMEOUTS = {
   nativeAlert: 0,
   nativeConfirm: 0,
+  quickTool: LONG_CALL_TIMEOUT_MS,
   getUserFonts: LONG_CALL_TIMEOUT_MS,
   reloadUserFonts: LONG_CALL_TIMEOUT_MS,
   getAllRenderedTextLines: LONG_CALL_TIMEOUT_MS,

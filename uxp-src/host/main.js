@@ -446,6 +446,7 @@ const DOCUMENT_CHANGING_CALLS = {
   smartPaste: "set",
   smartPasteCommit: "set",
   alignTextLayerToSelection: "set",
+  quickTool: "set",
   alignTextLayersToDoubleBubble: "set",
   changeActiveLayerTextSize: "set",
   toggleCleaningLayers: "set",
