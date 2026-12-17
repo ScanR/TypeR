@@ -43,11 +43,11 @@ const component = require('./helpers/loadAppModule')({
   '../footer/footer': 'footer', '../../pasteOnClick': 'paste',
 })('app_src/components/main/main.jsx').default;
 const body = component();
-const [preview, , styles] = body.props.children[2];
+const [preview, , styles] = body.props.children[2].props.children;
 const top = preview.props.children[0];
 const bottom = styles.props.children[1];
 assert.deepStrictEqual(top.props.style, { minHeight: 130 });
-body.ref.current = { style: {}, classList: { add() {}, remove() {} } };
+body.ref.current = { clientHeight: 670, style: {}, classList: { add() {}, remove() {} } };
 const actions = { rowGap: '5px' };
 let tip = { offsetHeight: 42, offsetTop: 34, parentElement: actions };
 top.ref.current = {
@@ -57,7 +57,8 @@ top.ref.current = {
 };
 bottom.ref.current = { style: {}, offsetHeight: 70 };
 global.document = { documentElement: { clientHeight: 670 } };
-global.window = { addEventListener() {}, removeEventListener() {}, getComputedStyle: node => node };
+let onResize;
+global.window = { innerHeight: 670, addEventListener(name, callback) { if (name === "resize") onResize = callback; }, removeEventListener() {}, getComputedStyle: node => node };
 let resize;
 global.ResizeObserver = class {
   constructor(callback) { resize = callback; }
@@ -81,6 +82,16 @@ tip = null;
 resize([{ target: actions }]);
 assert.strictEqual(top.ref.current.style.minHeight, '150px');
 assert.strictEqual(bottom.ref.current.style.height, '420px');
+// A 150% viewport still reserves space for the footer in layout pixels.
+body.ref.current.clientHeight = 450;
+global.window.innerHeight = 675;
+onResize();
+assert.strictEqual(body.ref.current.style.height, undefined);
+assert.strictEqual(bottom.ref.current.style.height, '220px');
+preview.props.children[1].props.onMouseDown({ pageY: 150, preventDefault() {} });
+body.props.onMouseMove({ pageY: 180, preventDefault() {} });
+body.props.onMouseUp();
+assert.strictEqual(saved.sizes.previewHeight, 150);
 cleanup();
 delete global.ResizeObserver;
 delete global.window;

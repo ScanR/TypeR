@@ -17,6 +17,9 @@ const minBottomHeight = 70;
 const minPreviewHeight = 80;
 const maxPreviewHeight = 300;
 
+// Pointer positions are viewport coordinates, the flex items use layout pixels.
+const dragDistance = (app, delta) => delta * (app.clientHeight / window.innerHeight || 1);
+
 // The performance tip occupies a full flex row. Legacy CEP emulates the
 // row gap with a bottom margin on each item.
 const performanceTipHeight = (top) => {
@@ -136,14 +139,14 @@ const ResizeableCont = React.memo(function ResizeableCont() {
   const moveTopResize = (e) => {
     if (!topDraggingRef.current) return;
     e.preventDefault();
-    const dy = e.pageY - topResizeStartYRef.current;
+    const dy = dragDistance(appBlock.current, e.pageY - topResizeStartYRef.current);
     setTopSize(topResizeStartHRef.current + dy);
   };
 
   const moveBottomResize = (e) => {
     if (draggingRef.current) {
       e.preventDefault();
-      const dy = e.pageY - resizeStartYRef.current;
+      const dy = dragDistance(appBlock.current, e.pageY - resizeStartYRef.current);
       const newHeight = resizeStartHRef.current + (stylesBelowText ? -dy : dy);
       setBottomSize(newHeight);
     }
@@ -157,15 +160,19 @@ const ResizeableCont = React.memo(function ResizeableCont() {
       return;
     }
     const previewHeight = topBlock.current?.offsetHeight || 0;
-    const maxBottomHeight = appHeightRef.current - previewHeight - minMiddleHeight;
+    const maxBottomHeight = Math.max(0, appHeightRef.current - previewHeight - minMiddleHeight);
     bottomHeightRef.current = resolveBottomHeight(height, readStorage("bottomHeight"), maxBottomHeight);
     bottomBlock.current.style.height = bottomHeightRef.current + "px";
     resizeTextArea(!!height);
   };
 
   const setAppSize = () => {
-    appHeightRef.current = document.documentElement.clientHeight;
-    appBlock.current.style.height = appHeightRef.current + "px";
+    // The fixed panel already fits the viewport at any root zoom. Reading
+    // its own height avoids applying that zoom twice on older CEP engines.
+    const app = appBlock.current;
+    // The native UXP fallback has no fixed positioning.
+    if (window.__typerInPanel) app.style.height = document.documentElement.clientHeight + "px";
+    appHeightRef.current = app.clientHeight || document.documentElement.clientHeight;
     setTopSize();
     setBottomSize();
   };
@@ -193,8 +200,8 @@ const ResizeableCont = React.memo(function ResizeableCont() {
   }, [previewMounted, previewSized, textShown, stylesShown, sizes.previewHeight,
     context.state.textShapeRPerformanceTipVisible, hosts.actions]);
 
-  // Global interface scale (zoom keeps layout math in CSS pixels)
-  React.useEffect(() => {
+  // Recompute block sizes after the root zoom takes effect
+  React.useLayoutEffect(() => {
     const scale = (sizes.uiScale || 100) / 100;
     document.documentElement.style.zoom = scale === 1 ? "" : String(scale);
     window.dispatchEvent(new Event("resize"));
@@ -242,7 +249,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
 
   return (
     <div
-      className="app-body"
+      className="app-body app-viewport"
       ref={appBlock}
       onMouseMove={(e) => {
         moveTopResize(e);
@@ -259,7 +266,7 @@ const ResizeableCont = React.memo(function ResizeableCont() {
     >
       <Modal />
       <PasteOnClick />
-      {order.map((id) => blocks[id])}
+      <div className="app-panels">{order.map((id) => blocks[id])}</div>
       {hosts.text && (
         <PanelPart part="text">
           {visible.tabBar !== false && <TabBar />}

@@ -10,6 +10,23 @@
     }
 }
 
+.app-viewport {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+}
+
+// Keep the footer accessible even if the controls alone exceed the window.
+.app-panels {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
 .top-block {
     flex: 0 0 auto;
     min-height: 0;
