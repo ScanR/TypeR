@@ -378,8 +378,12 @@
   letter-spacing: 1px;
   white-space: nowrap;
   overflow: hidden;
-  font-size: 14px;
   flex-grow: 2;
+  > span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 .style-context-menu {
   position: fixed;

@@ -2,6 +2,7 @@ import { buildFolderExport } from "../../librarySerialization";
 import "./stylesBlock.scss";
 
 import React from "react";
+import FontSample from "../fontSample";
 import { DetachButton } from "../../panelParts";
 import deepClone from "../../deepClone";
 import PropTypes from "prop-types";
@@ -33,6 +34,7 @@ const StylesBlock = React.memo(function StylesBlock() {
   notePerfRender("StylesBlock");
   const context = useContext((state) => ({
     styles: state.styles,
+    previews: state.uiLayout.fontPreviews,
     folders: state.folders,
     currentStyle: state.currentStyle,
     showTips: state.showTips,
@@ -168,6 +170,11 @@ const StylesBlock = React.memo(function StylesBlock() {
     return next;
   }, [installedFonts, fontTextStyles]);
 
+  const previewContext = React.useMemo(() => ({
+    ...fontPreviewRegistry,
+    previews: context.state.previews,
+  }), [fontPreviewRegistry, context.state.previews]);
+
   const stylesByFolder = React.useMemo(() => {
     const map = new Map();
     (context.state.styles || []).forEach((style) => {
@@ -199,7 +206,7 @@ const StylesBlock = React.memo(function StylesBlock() {
   const unsortedFolder = React.useMemo(() => ({ name: locale.noFolderTitle }), []);
   const hasContent = context.state.folders.length || context.state.styles.length;
   return (
-    <FontPreviewContext.Provider value={fontPreviewRegistry}>
+    <FontPreviewContext.Provider value={previewContext}>
       <style type="text/css">{fontPreviewRegistry.css}</style>
       {context.state.showTips !== false && context.state.styleSizeTipVisible && (
         <div className="export-font-tip style-size-tip hostBrdBotContrast" role="status">
@@ -937,12 +944,13 @@ const StyleItem = React.memo(function StyleItem(props) {
         )}
       </div>
       <div className="style-name" style={styleObject}>
-        <span
-          key={fontPreviewRegistry.revision}
-          style={{ fontFamily: getFontPreviewFamily(textStyle, fontPreviewRegistry) }}
+        <FontSample
+          family={getFontPreviewFamily(textStyle, fontPreviewRegistry)}
+          size={fontPreviewRegistry.previews.styles}
+          normalize={fontPreviewRegistry.previews.normalize}
         >
           {props.style.name}
-        </span>
+        </FontSample>
       </div>
       <div className="style-actions">
         {showQuickStyleSize && sizePresets.length > 0 && (

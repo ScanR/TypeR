@@ -114,7 +114,7 @@
 
 .font-viewer-toolbar {
   display: grid;
-  grid-template-columns: minmax(150px, 0.85fr) minmax(180px, 1.25fr) 34px;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.25fr) 34px;
   gap: 6px;
 }
 
@@ -680,10 +680,6 @@
   .font-viewer-card-preview {
     min-height: 46px;
     padding: 2px 6px;
-
-    span {
-      font-size: clamp(17px, 3.2vw, 26px);
-    }
   }
 
   .font-viewer-card-foot {
@@ -837,12 +833,10 @@
   overflow: hidden;
   text-align: center;
 
-  span {
+  > span {
     display: block;
     width: 100%;
     overflow: hidden;
-    font-size: clamp(22px, 4.8vw, 38px);
-    line-height: 1.15;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -965,10 +959,6 @@
 
   .font-viewer-grid {
     grid-template-columns: 1fr;
-  }
-
-  .font-viewer-card-preview span {
-    font-size: clamp(24px, 9vw, 42px);
   }
 }
 

@@ -1765,6 +1765,31 @@
     }
 }
 
+.preview-size-slider + .settings-layout-element {
+    .settings-layout-element-label {
+        white-space: normal;
+    }
+    .settings-layout-element-note {
+        font-size: 11px;
+        opacity: .8;
+    }
+}
+
+.settings-layout-scale.preview-size-slider {
+    .settings-layout-scale-label {
+        flex: 0 1 43%;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    input[type="range"] {
+        flex: 1 1 64px;
+        min-width: 36px;
+    }
+    .settings-layout-scale-value {
+        white-space: nowrap;
+    }
+}
+
 .settings-layout-scale-label {
     flex: 0 0 auto;
     display: flex;

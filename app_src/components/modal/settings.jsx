@@ -37,6 +37,7 @@ import FontScanPromo from "./fontScanPromo";
 import ProfileSettings from "./profileSettings";
 import UnsavedChangesDialog from "./unsavedChangesDialog";
 import FontViewer from "./fontViewer";
+import PreviewSizeSlider from "./previewSizeSlider";
 import TextShapeRTraining from "./textShapeRTraining";
 import FontFinderLogo from "./fontFinderLogo";
 import MissingFontsDialog from "./missingFontsDialog";
@@ -907,6 +908,14 @@ const SettingsModal = React.memo(function SettingsModal() {
     window.removeEventListener("mousemove", onLayoutDragMove);
     window.removeEventListener("mouseup", onLayoutDragEnd);
   }, [onLayoutDragMove, onLayoutDragEnd]);
+
+  const changeFontPreview = (key, value) => {
+    setUiLayoutLocal((current) => ({
+      ...current,
+      fontPreviews: { ...current.fontPreviews, [key]: value },
+    }));
+    setEdited(true);
+  };
 
   const resetUiLayout = () => {
     setUiLayoutLocal(normalizeUiLayout(null));
@@ -2268,6 +2277,21 @@ const SettingsModal = React.memo(function SettingsModal() {
               )}
             </div>
             <div className="settings-group">
+              <div className="settings-group-title">{locale.settingsGroupFontPreviews}</div>
+              <PreviewSizeSlider target="picker" label={locale.settingsPickerSize}
+                value={uiLayout.fontPreviews.picker} onChange={(size) => changeFontPreview("picker", size)} />
+              <PreviewSizeSlider target="styles" label={locale.settingsStylesSize}
+                value={uiLayout.fontPreviews.styles} onChange={(size) => changeFontPreview("styles", size)} />
+              <label className="settings-layout-element">
+                <span className="settings-layout-element-text">
+                  <span className="settings-layout-element-label">{locale.settingsNormalizeFonts}</span>
+                  <span className="settings-layout-element-note">{locale.settingsNormalizeFontsHint}</span>
+                </span>
+                <LayoutSwitch checked={uiLayout.fontPreviews.normalize}
+                  onChange={() => changeFontPreview("normalize", !uiLayout.fontPreviews.normalize)} />
+              </label>
+            </div>
+            <div className="settings-group">
               <div className="settings-group-title">{locale.settingsGroupInterface || "Interface layout"}</div>
               <div className="settings-layout-picker">
                 {uiLayout.order.concat(["footer"]).map((id) => {
@@ -2539,7 +2563,7 @@ const SettingsModal = React.memo(function SettingsModal() {
         );
 
       case "fontViewer":
-        return <FontViewer />;
+        return <FontViewer normalize={uiLayout.fontPreviews.normalize} />;
 
 
       default:

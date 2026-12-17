@@ -22,8 +22,22 @@ import { installFontFiles, isFontInstallSupported } from "../../fontInstaller";
 import { fetchFontFinderFiles, fetchWithConcurrency, safeFileName, scheduleFontRefresh } from "../../fontFinderInstall";
 import { getRemainingPages, shuffleFamilies } from "../../fontViewerRandom";
 import FontFinderLogo from "./fontFinderLogo";
+import FontSample from "../fontSample";
+import PreviewSizeSlider from "./previewSizeSlider";
+import { previewSize } from "../../uiLayout";
 
 import "./fontViewer.scss";
+
+const SampleContext = React.createContext(null);
+const EMPTY_TAGS = {};
+const SIZE_STORAGE_KEY = "typer.fontViewer.previewSize";
+const readPreviewSize = () => {
+  try {
+    return previewSize("finder", window.localStorage.getItem(SIZE_STORAGE_KEY));
+  } catch (e) {
+    return previewSize("finder");
+  }
+};
 
 const PER_PAGE = 200;
 const RANDOM_BATCH_SIZE = 24;
@@ -206,6 +220,7 @@ const sortFamilies = (families, sort) => {
 };
 
 const LazyFontPreview = ({ font, text, uppercase }) => {
+  const { size, normalize } = React.useContext(SampleContext);
   const ref = React.useRef(null);
   const [ready, setReady] = React.useState(false);
 
@@ -226,9 +241,9 @@ const LazyFontPreview = ({ font, text, uppercase }) => {
       {ready && (
         <style>{`@font-face{font-family:"${fontFamily}";src:url("${previewUrl}");font-display:swap;}`}</style>
       )}
-      <span style={ready ? { fontFamily: `"${fontFamily}"` } : null}>
+      <FontSample family={ready ? `"${fontFamily}"` : undefined} size={size} normalize={normalize}>
         {uppercase ? String(text).toUpperCase() : text}
-      </span>
+      </FontSample>
     </div>
   );
 };
@@ -292,7 +307,7 @@ const FontCard = React.memo(({ family, letter, letterStart, previewText, upperca
           <span key={`${chip.type}-${chip.value}`} title={chip.description || null}>{chip.value}</span>
         ))}
       </div>
-      <LazyFontPreview font={activeFont} text={previewText} uppercase={uppercase} />
+      <LazyFontPreview key={activeFont.id} font={activeFont} text={previewText} uppercase={uppercase} />
       <div className="font-viewer-card-foot">
         {family.fonts.length > 1 ? (
           <select
@@ -343,7 +358,13 @@ const FilterGroup = ({ label, values, counts, descriptions = {}, selected, onTog
   );
 };
 
-const FontViewer = () => {
+const FontViewer = ({ normalize }) => {
+  const [size, setSize] = React.useState(readPreviewSize);
+  const sample = React.useMemo(() => ({ size, normalize }), [size, normalize]);
+  const changeSize = (value) => {
+    setSize(value);
+    try { window.localStorage.setItem(SIZE_STORAGE_KEY, String(value)); } catch (e) {}
+  };
   const [searchInput, setSearchInput] = React.useState("");
   const [query, setQuery] = React.useState("");
   const [previewText, setPreviewText] = React.useState(readPreviewText);
@@ -873,6 +894,8 @@ const FontViewer = () => {
         </button>
       </div>
 
+      <PreviewSizeSlider target="finder" label={locale.fontViewerPreviewSize} value={size} onChange={changeSize} />
+
       <div className="font-viewer-controls">
         <button type="button" className={`font-viewer-filters-button${filtersOpen ? " m-active" : ""}`} onClick={() => setFiltersOpen((value) => !value)}>
           <FiSliders size={13} /> {locale.fontViewerFilters}
@@ -1012,27 +1035,29 @@ const FontViewer = () => {
         <div className="font-viewer-empty"><strong>{locale.fontViewerNoResults}</strong><span>{locale.fontViewerNoResultsHint}</span></div>
       ) : (
         <div className="font-viewer-grid">
-          {visibleFamilies.map((family, index) => {
-            const letter = getFamilyLetter(family.family);
-            const previousLetter = index ? getFamilyLetter(visibleFamilies[index - 1].family) : null;
-            return (
-              <FontCard
-                key={family.id}
-                family={family}
-                letter={letter}
-                letterStart={sort === "name" && letter !== previousLetter}
-                previewText={previewText}
-                uppercase={uppercase}
-                selected={selected}
-                installed={effectiveInstalled}
-                installSupported={installSupported}
-                tagDescriptions={(filterData && filterData.tag_descriptions) || {}}
-                onToggleSelected={toggleSelected}
-                onDownload={downloadFonts}
-                onInstall={installFonts}
-              />
-            );
-          })}
+          <SampleContext.Provider value={sample}>
+            {visibleFamilies.map((family, index) => {
+              const letter = getFamilyLetter(family.family);
+              const previousLetter = index ? getFamilyLetter(visibleFamilies[index - 1].family) : null;
+              return (
+                <FontCard
+                  key={family.id}
+                  family={family}
+                  letter={letter}
+                  letterStart={sort === "name" && letter !== previousLetter}
+                  previewText={previewText}
+                  uppercase={uppercase}
+                  selected={selected}
+                  installed={effectiveInstalled}
+                  installSupported={installSupported}
+                  tagDescriptions={(filterData && filterData.tag_descriptions) || EMPTY_TAGS}
+                  onToggleSelected={toggleSelected}
+                  onDownload={downloadFonts}
+                  onInstall={installFonts}
+                />
+              );
+            })}
+          </SampleContext.Provider>
           {listLoading && new Array(page === 1 ? 6 : 2).fill(null).map((_, index) => <div key={`skeleton-${index}`} className="font-viewer-card m-skeleton" />)}
         </div>
       )}

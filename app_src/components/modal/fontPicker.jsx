@@ -3,11 +3,12 @@ import ReactDOM from "react-dom";
 import { FiChevronDown, FiSearch } from "react-icons/fi";
 
 import { locale } from "../../utils";
+import { useContext } from "../../context";
+import FontSample, { sampleLineHeight } from "../fontSample";
 import { filterFontOptions, getInstalledFontFaceRule } from "../../fontPreview";
 
 import "./fontPicker.scss";
 
-const ROW_HEIGHT = 30;
 const OVERSCAN = 6;
 const MAX_LIST_HEIGHT = 300;
 const SEARCH_HEIGHT = 36;
@@ -27,13 +28,20 @@ const ensureFontFace = (font) => {
   const rule = getInstalledFontFaceRule(font, alias);
   let result = "";
   try {
-    if (!faceSheet) {
+    // Studio replaces local() with its bundled or imported font URL by
+    // observing style text. CSSOM insertRule doesn't produce a DOM mutation.
+    if (rule && window.__typerWeb) {
       const element = document.createElement("style");
-      element.setAttribute("data-typer-font-picker", "");
+      element.textContent = rule;
       document.head.appendChild(element);
-      faceSheet = element.sheet;
-    }
-    if (rule) {
+      result = alias;
+    } else if (rule) {
+      if (!faceSheet) {
+        const element = document.createElement("style");
+        element.setAttribute("data-typer-font-picker", "");
+        document.head.appendChild(element);
+        faceSheet = element.sheet;
+      }
       faceSheet.insertRule(rule, faceSheet.cssRules.length);
       result = alias;
     }
@@ -44,9 +52,9 @@ const ensureFontFace = (font) => {
   return result;
 };
 
-const getPreviewStyle = (font) => {
+const getPreviewFamily = (font) => {
   const alias = ensureFontFace(font);
-  return alias ? { fontFamily: `"${alias}", "Tahoma", sans-serif` } : undefined;
+  return alias ? `"${alias}", "Tahoma", sans-serif` : undefined;
 };
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -55,6 +63,9 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // with an optional search field. options: [{ value, label, font, meta }].
 const FontPicker = React.memo(function FontPicker(props) {
   const { options, value, onChange, searchable, className, minPopoverWidth, title } = props;
+  const { state } = useContext((state) => ({ previews: state.uiLayout.fontPreviews }));
+  const { picker: size, normalize } = state.previews;
+  const rowHeight = sampleLineHeight(size) + 6;
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [highlight, setHighlight] = React.useState(0);
@@ -81,23 +92,25 @@ const FontPicker = React.memo(function FontPicker(props) {
     const trigger = triggerRef.current;
     if (!trigger) return null;
     const box = trigger.getBoundingClientRect();
+    const panel = document.querySelector(".app-viewport");
+    const viewportWidth = panel ? panel.clientWidth : window.innerWidth;
+    const viewportHeight = panel ? panel.clientHeight : window.innerHeight;
+    const ratio = panel ? viewportWidth / panel.getBoundingClientRect().width || 1 : 1;
     // The button can be out of sight once the on-screen keyboard is up: the list stays in sight
     const rect = {
-      left: box.left,
-      width: box.width,
-      top: clamp(box.top, 0, window.innerHeight),
-      bottom: clamp(box.bottom, 0, window.innerHeight),
+      left: box.left * ratio,
+      width: box.width * ratio,
+      top: clamp(box.top * ratio, 0, viewportHeight),
+      bottom: clamp(box.bottom * ratio, 0, viewportHeight),
     };
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
     const width = Math.min(Math.max(rect.width, minPopoverWidth || 0), viewportWidth - VIEWPORT_MARGIN * 2);
     const left = clamp(rect.left, VIEWPORT_MARGIN, viewportWidth - width - VIEWPORT_MARGIN);
     const chrome = (searchable ? SEARCH_HEIGHT : 0) + 2;
-    const wanted = Math.min(MAX_LIST_HEIGHT, Math.max(options.length, 1) * ROW_HEIGHT);
+    const wanted = Math.min(MAX_LIST_HEIGHT, Math.max(options.length, 1) * rowHeight);
     const below = viewportHeight - rect.bottom - VIEWPORT_MARGIN - 4 - chrome;
     const above = rect.top - VIEWPORT_MARGIN - 4 - chrome;
-    const placeBelow = below >= Math.min(wanted, ROW_HEIGHT * 6) || below >= above;
-    const listHeight = Math.max(ROW_HEIGHT * 3, Math.min(wanted, placeBelow ? below : above));
+    const placeBelow = below >= Math.min(wanted, rowHeight * 6) || below >= above;
+    const listHeight = Math.max(0, Math.min(wanted, placeBelow ? below : above));
     const placed = {
       left,
       width,
@@ -119,9 +132,9 @@ const FontPicker = React.memo(function FontPicker(props) {
     const startOptions = searchable && startQuery ? filterFontOptions(options, startQuery) : options;
     const selectedIndex = startQuery ? 0 : Math.max(0, startOptions.findIndex((option) => option.value === value));
     const startScroll = clamp(
-      selectedIndex * ROW_HEIGHT - listHeight / 2 + ROW_HEIGHT / 2,
+      selectedIndex * rowHeight - listHeight / 2 + rowHeight / 2,
       0,
-      Math.max(0, startOptions.length * ROW_HEIGHT - listHeight)
+      Math.max(0, startOptions.length * rowHeight - listHeight)
     );
     initialScrollRef.current = startScroll;
     setQuery(startQuery);
@@ -152,9 +165,9 @@ const FontPicker = React.memo(function FontPicker(props) {
   const scrollToIndex = (index) => {
     const list = listRef.current;
     if (!list || !layout) return;
-    const top = index * ROW_HEIGHT;
+    const top = index * rowHeight;
     if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + ROW_HEIGHT > list.scrollTop + layout.listHeight) list.scrollTop = top + ROW_HEIGHT - layout.listHeight;
+    else if (top + rowHeight > list.scrollTop + layout.listHeight) list.scrollTop = top + rowHeight - layout.listHeight;
   };
 
   const changeQuery = (nextQuery) => {
@@ -177,7 +190,7 @@ const FontPicker = React.memo(function FontPicker(props) {
   };
 
   const handlePopoverKeyDown = (e) => {
-    const page = layout ? Math.max(1, Math.floor(layout.listHeight / ROW_HEIGHT) - 1) : 8;
+    const page = layout ? Math.max(1, Math.floor(layout.listHeight / rowHeight) - 1) : 8;
     if (e.key === "ArrowDown") moveHighlight(1);
     else if (e.key === "ArrowUp") moveHighlight(-1);
     else if (e.key === "PageDown") moveHighlight(page);
@@ -206,8 +219,8 @@ const FontPicker = React.memo(function FontPicker(props) {
 
   const renderRows = () => {
     if (!layout) return null;
-    const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-    const last = Math.min(filtered.length, Math.ceil((scrollTop + layout.listHeight) / ROW_HEIGHT) + OVERSCAN);
+    const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+    const last = Math.min(filtered.length, Math.ceil((scrollTop + layout.listHeight) / rowHeight) + OVERSCAN);
     const rows = [];
     for (let index = first; index < last; index++) {
       const option = filtered[index];
@@ -222,15 +235,15 @@ const FontPicker = React.memo(function FontPicker(props) {
             (index === highlight ? " m-highlight" : "") +
             (isSelected ? " m-selected" : "")
           }
-          style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}
+          style={{ top: index * rowHeight, height: rowHeight }}
           title={option.label}
           onMouseMove={() => index !== highlight && setHighlight(index)}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => choose(option)}
         >
-          <span className="font-picker-option-label" style={getPreviewStyle(option.font)}>
+          <FontSample className="font-picker-option-label" family={getPreviewFamily(option.font)} size={size} normalize={normalize}>
             {option.label}
-          </span>
+          </FontSample>
           {option.meta && <span className="font-picker-option-meta">{option.meta}</span>}
         </div>
       );
@@ -266,11 +279,11 @@ const FontPicker = React.memo(function FontPicker(props) {
           role="listbox"
           tabIndex={-1}
           className="font-picker-list"
-          style={{ height: Math.min(layout.listHeight, Math.max(filtered.length, 1) * ROW_HEIGHT) }}
+          style={{ height: Math.min(layout.listHeight, Math.max(filtered.length, 1) * rowHeight) }}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         >
           {filtered.length ? (
-            <div className="font-picker-list-inner" style={{ height: filtered.length * ROW_HEIGHT }}>
+            <div className="font-picker-list-inner" style={{ height: filtered.length * rowHeight }}>
               {renderRows()}
             </div>
           ) : (
@@ -294,9 +307,9 @@ const FontPicker = React.memo(function FontPicker(props) {
         onClick={() => (open ? close(false) : openPicker())}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span className="font-picker-trigger-label" style={selected ? getPreviewStyle(selected.font) : undefined}>
+        <FontSample className="font-picker-trigger-label" family={selected && getPreviewFamily(selected.font)} size={size} normalize={normalize}>
           {selected ? selected.label : value}
-        </span>
+        </FontSample>
         <FiChevronDown size={13} className="font-picker-trigger-icon" />
       </button>
       {popover}

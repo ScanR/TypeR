@@ -9,7 +9,23 @@ export const FOOTER_MODE_KEYS = {
   autoClean: "footerModeAutoClean",
 };
 
+export const previewRanges = {
+  picker: { min: 12, max: 36, initial: 16 },
+  styles: { min: 12, max: 32, initial: 14 },
+  finder: { min: 16, max: 72, initial: 32 },
+};
+
+export const previewSize = (target, value) => {
+  const { min, max, initial } = previewRanges[target];
+  return clampNumber(value, min, max, initial);
+};
+
 export const defaultUiLayout = {
+  fontPreviews: {
+    picker: previewRanges.picker.initial,
+    styles: previewRanges.styles.initial,
+    normalize: true,
+  },
   order: ["preview", "text", "styles"],
   visible: {
     preview: true,
@@ -68,7 +84,12 @@ export const normalizeUiLayout = (raw) => {
     previewHeight: clampNumber(layout.sizes?.previewHeight, 80, 300, defaultUiLayout.sizes.previewHeight),
     uiScale: clampNumber(layout.sizes?.uiScale, 70, 150, defaultUiLayout.sizes.uiScale),
   };
-  return { order, visible, sizes, footerModeIcons: layout.footerModeIcons === true };
+  const fontPreviews = {
+    picker: previewSize("picker", layout.fontPreviews?.picker),
+    styles: previewSize("styles", layout.fontPreviews?.styles),
+    normalize: layout.fontPreviews?.normalize !== false,
+  };
+  return { order, visible, sizes, fontPreviews, footerModeIcons: layout.footerModeIcons === true };
 };
 
 // TextShapeR sits in .preview-bottom, which previewBlock.scss hides under this
