@@ -23,7 +23,7 @@ export const FOOTER_MODE_ICONS = {
 };
 export const footerModeLabel = (id) => ({
   textShapeR: locale.textShapeRTitle || "TextShapeR",
-  multiBubble: "Multi-bubble",
+  multiBubble: locale.settingsShortcutGroupMultiBubble || "Multi-bubble",
   pasteOnClick: locale.footerPasteOnClick || "Click paste",
   autoClean: locale.footerAutoClean || "Auto clean",
 })[id];

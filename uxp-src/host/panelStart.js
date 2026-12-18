@@ -175,27 +175,49 @@ async function findWebViewRefusalSince({ listFolder, readText, appData, pluginId
   }
 }
 
+// Language of the startup diagnostics: the host can fail before the panel's
+// own locale bundle is available. Accepts a locale code or the old boolean
+// French flag (true = French, false = English).
+function startupLanguage(value) {
+  if (value === true) return "fr";
+  if (!value) return "en";
+  const code = String(value).toLowerCase();
+  if (/^zh/i.test(code)) return "zh";
+  if (/^fr/i.test(code)) return "fr";
+  return "en";
+}
+
 // What the log line means, and the remedy, for the user
-function webViewFailureText(webViewFailure, french) {
-  const head = french
-    ? "Photoshop n’a pas pu créer la WebView qui affiche TypeR (son journal UXP dit : « " + webViewFailure.line + " »). Inutile d’attendre."
-    : "Photoshop could not create the WebView that displays TypeR (its UXP log says: “" + webViewFailure.line + "”). There is nothing to wait for.";
-  const remedy = french
-    ? "Le composant Microsoft Edge WebView2 est absent, endommagé ou trop ancien pour cette version de Photoshop (une version antérieure de Photoshop peut s’en contenter). Installez-le avec le bouton Installer WebView2 (l’installateur de Microsoft, qui le tient à jour), puis redémarrez Photoshop. Le réparer dans Creative Cloud ou réinstaller Photoshop le remet aussi en place."
-    : "The Microsoft Edge WebView2 component is missing, damaged or too old for this version of Photoshop (an earlier Photoshop may still accept it). Install it with the Install WebView2 button (Microsoft’s installer, which keeps it up to date), then restart Photoshop. Repairing Photoshop in Creative Cloud, or reinstalling it, also puts it back.";
+function webViewFailureText(webViewFailure, language) {
+  const lang = startupLanguage(language);
+  const line = webViewFailure.line;
+  const head = lang === "zh"
+    ? "Photoshop 无法创建用于显示 TypeR 的 WebView（其 UXP 日志显示：“" + line + "”）。继续等待也不会有结果。"
+    : lang === "fr"
+      ? "Photoshop n’a pas pu créer la WebView qui affiche TypeR (son journal UXP dit : « " + line + " »). Inutile d’attendre."
+      : "Photoshop could not create the WebView that displays TypeR (its UXP log says: “" + line + "”). There is nothing to wait for.";
+  const remedy = lang === "zh"
+    ? "Microsoft Edge WebView2 组件缺失、已损坏或对此版 Photoshop 来说太旧（较早版本的 Photoshop 可能仍能使用它）。请点击“安装 WebView2”按钮安装（这是 Microsoft 的安装程序，会使其保持最新），然后重启 Photoshop。在 Creative Cloud 中修复 Photoshop 或重新安装 Photoshop 也会恢复该组件。"
+    : lang === "fr"
+      ? "Le composant Microsoft Edge WebView2 est absent, endommagé ou trop ancien pour cette version de Photoshop (une version antérieure de Photoshop peut s’en contenter). Installez-le avec le bouton Installer WebView2 (l’installateur de Microsoft, qui le tient à jour), puis redémarrez Photoshop. Le réparer dans Creative Cloud ou réinstaller Photoshop le remet aussi en place."
+      : "The Microsoft Edge WebView2 component is missing, damaged or too old for this version of Photoshop (an earlier Photoshop may still accept it). Install it with the Install WebView2 button (Microsoft’s installer, which keeps it up to date), then restart Photoshop. Repairing Photoshop in Creative Cloud, or reinstalling it, also puts it back.";
   const lines = [head, remedy];
   // Where Photoshop looked, so that the user (and support) can check the folder
   if (webViewFailure.runtimeFolder) {
-    lines.push(french
-      ? "Photoshop cherche ce composant dans : " + webViewFailure.runtimeFolder
-      : "Photoshop looks for this component in: " + webViewFailure.runtimeFolder);
+    lines.push(lang === "zh"
+      ? "Photoshop 在以下位置查找此组件：" + webViewFailure.runtimeFolder
+      : lang === "fr"
+        ? "Photoshop cherche ce composant dans : " + webViewFailure.runtimeFolder
+        : "Photoshop looks for this component in: " + webViewFailure.runtimeFolder);
   }
   const others = (webViewFailure.failedPlugins || []).filter((plugin) => ADOBE_WEBVIEW_PLUGINS[plugin]);
   if (others.length) {
     const names = others.map((plugin) => ADOBE_WEBVIEW_PLUGINS[plugin]).join(", ");
-    lines.push(french
-      ? "Ce n’est pas propre à TypeR : Photoshop n’a pas pu afficher non plus " + names + "."
-      : "This is not specific to TypeR: Photoshop could not display its " + names + " either.");
+    lines.push(lang === "zh"
+      ? "这不是 TypeR 独有的问题：Photoshop 也无法显示 " + names + "。"
+      : lang === "fr"
+        ? "Ce n’est pas propre à TypeR : Photoshop n’a pas pu afficher non plus " + names + "."
+        : "This is not specific to TypeR: Photoshop could not display its " + names + " either.");
   }
   return lines.join("\n");
 }
@@ -227,7 +249,7 @@ function panelStartFailureText({ versions, webViewFolders, loadEvents, viewSize,
 
 module.exports = {
   PANEL_START_LIMIT_MS, WINDOWS_WEBVIEW_FOLDERS, WEBVIEW2_DOWNLOAD_URL, WEBVIEW_CREATION_FAILURE,
-  WEBVIEW_STORAGE_REFUSAL, logLineTime, findWebViewRefusalSince,
+  WEBVIEW_STORAGE_REFUSAL, logLineTime, findWebViewRefusalSince, startupLanguage,
   windowsWebViewFolders, readWebViewFolders, findNewestUxpLog, readUxpLogFacts, findWebViewCreationFailure,
   webViewFailureText, uxpLogLines, panelStartFailureText,
 };

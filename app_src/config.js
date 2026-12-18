@@ -13,6 +13,7 @@ const config = {
   languages: {
     auto: "Auto",
     en_US: "English",
+    zh_CN: "简体中文",
     fr_FR: "Français",
     es_SP: "Español",
     it_IT: "Italiano",
@@ -29,7 +30,6 @@ const config = {
     th_TH: "ไทย",
     ja_JP: "日本語",
     ko_KR: "한국어",
-    zh_CN: "简体中文",
   },
 };
 

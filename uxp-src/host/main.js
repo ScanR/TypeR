@@ -102,15 +102,25 @@ function viewSize() {
 const ADOBE_WEBVIEW_HELP_URL = 'https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/uxp-webview.html';
 let webViewHelpUrl = ADOBE_WEBVIEW_HELP_URL;
 
-// Photoshop gave up creating the WebView (no WebView2 runtime it can start):
-// the help button installs the runtime instead of explaining WebViews
-function offerWebViewInstall(french) {
-  webViewHelpUrl = panelStart.WEBVIEW2_DOWNLOAD_URL;
+function localizeRecoveryButtons(language) {
+  const lang = panelStart.startupLanguage(language);
+  const retry = document.getElementById('typer-retry');
+  if (retry) retry.textContent = lang === 'zh' ? '重新加载 TypeR' : lang === 'fr' ? 'Recharger TypeR' : 'Reload TypeR';
   const help = document.getElementById('typer-webview-help');
-  if (help) help.textContent = french ? 'Installer WebView2' : 'Install WebView2';
+  if (help) help.textContent = lang === 'zh' ? 'WebView 帮助' : lang === 'fr' ? 'Aide WebView' : 'WebView help';
 }
 
-async function reportPanelStartFailure(baseText, { head = baseText, french = false } = {}) {
+// Photoshop gave up creating the WebView (no WebView2 runtime it can start):
+// the help button installs the runtime instead of explaining WebViews
+function offerWebViewInstall(language) {
+  const lang = panelStart.startupLanguage(language);
+  webViewHelpUrl = panelStart.WEBVIEW2_DOWNLOAD_URL;
+  const help = document.getElementById('typer-webview-help');
+  if (help) help.textContent = lang === 'zh' ? '安装 WebView2' : lang === 'fr' ? 'Installer WebView2' : 'Install WebView2';
+}
+
+async function reportPanelStartFailure(baseText, { head = baseText, french = false, language } = {}) {
+  const lang = panelStart.startupLanguage(language !== undefined ? language : french);
   const generation = viewGeneration;
   const size = startupViewSize;
   const events = loadEvents.slice();
@@ -130,12 +140,12 @@ async function reportPanelStartFailure(baseText, { head = baseText, french = fal
   if (webViewFailure) {
     debugNote('startup.webview-failure', webViewFailure.line);
     if (crashTrace) crashTrace.note('webview', 'creation failed: ' + webViewFailure.line);
-    offerWebViewInstall(french);
+    offerWebViewInstall(lang);
   }
   // The cause and the remedy right under the title, where the notice is read
   // without scrolling; the facts of the head and the report follow
   const notice = webViewFailure
-    ? head.split('\n').slice(0, 1).concat(panelStart.webViewFailureText(webViewFailure, french), head.split('\n').slice(1)).join('\n')
+    ? head.split('\n').slice(0, 1).concat(panelStart.webViewFailureText(webViewFailure, lang), head.split('\n').slice(1)).join('\n')
     : baseText;
   const text = notice + '\n' + panelStart.panelStartFailureText({
     versions: ['Photoshop ' + uxp.host.version, 'UXP ' + (uxp.versions && uxp.versions.uxp), os.platform() + ' ' + os.release()].join(', '),
@@ -173,20 +183,23 @@ const panelStartup = createPanelStartup({
     const box = view.getBoundingClientRect();
     return box.width > 0 && box.height > 0;
   },
-  onFailure(text, { bridge, head, french, reason }) {
+  onFailure(text, { bridge, head, french, language, reason }) {
     if (!bridge && !inPanel && /^renderer-/.test(reason)) {
       pendingRendererFailure = { generation: viewGeneration, reason: head };
       recoverRenderer();
       return;
     }
-    if (!bridge) reportPanelStartFailure(text, { head, french }).catch(error => console.error('TypeR: startup report', error));
+    if (!bridge) reportPanelStartFailure(text, { head, french, language }).catch(error => console.error('TypeR: startup report', error));
     // The panel answers but does not finish starting: the log says where init is
     else console.error('TypeR: the panel did not finish starting (' + startupFiles.summary() + ')');
   },
   show(text, failed) {
     if (!failed) clearProbes();
     // Read before hiding the view, otherwise every failure would report 0x0.
-    if (failed) startupViewSize = viewSize();
+    if (failed) {
+      startupViewSize = viewSize();
+      localizeRecoveryButtons(uxp.host.uiLocale || '');
+    }
     debugNote('startup.status', String(failed) + ': ' + text);
     showStatus(text);
     const recovery = document.getElementById('typer-recovery');
@@ -881,9 +894,9 @@ function attachView() {
     noteLoadEvent('stop');
     panelStartup.loadStopped();
   });
+  localizeRecoveryButtons(uxp.host.uiLocale || '');
   const retry = document.getElementById('typer-retry');
   if (retry) {
-    retry.textContent = /^fr/i.test(uxp.host.uiLocale || '') ? 'Recharger TypeR' : 'Reload TypeR';
     retry.onclick = async () => {
       debugNote('user.reload', 'requested');
       retry.disabled = true;
@@ -893,7 +906,9 @@ function attachView() {
     };
   }
   const help = document.getElementById('typer-webview-help');
-  if (help) help.onclick = () => uxp.shell.openExternal(webViewHelpUrl).catch((error) => showStatus(String(error.message || error)));
+  if (help) {
+    help.onclick = () => uxp.shell.openExternal(webViewHelpUrl).catch((error) => showStatus(String(error.message || error)));
+  }
   showPanelPage();
   return view;
 }

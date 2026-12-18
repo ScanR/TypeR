@@ -1003,7 +1003,7 @@ const createTextLayersInStoredSelections = (texts, styles, selections, pointText
     else if (error === "noText") nativeAlert(locale.errorNoText, locale.errorTitle, true);
     else if (error === "rollbackFailed") nativeAlert(locale.errorBatchRollback, locale.errorTitle, true);
     else if (error && error.indexOf("scriptError:") === 0) nativeAlert(error.replace("scriptError: ", ""), locale.errorTitle, true);
-    else if (error) nativeAlert("Error: " + error, locale.errorTitle, true);
+    else if (error) nativeAlert((locale.errorTitle || "Error") + ": " + error, locale.errorTitle, true);
     callback(!error);
   }, 15000, true));
 };
