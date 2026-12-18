@@ -327,7 +327,7 @@ const getStyleFontKey = (style) => {
 
 const getStyleFontLabel = (style) => {
   const textStyle = getStyleTextStyle(style);
-  const name = textStyle.fontName || textStyle.fontPostScriptName || "Unknown font";
+  const name = textStyle.fontName || textStyle.fontPostScriptName || locale.unknownFont || "Unknown font";
   return textStyle.fontStyleName ? `${name} · ${textStyle.fontStyleName}` : name;
 };
 
