@@ -147,6 +147,7 @@ const SettingsModal = React.memo(function SettingsModal() {
     refontRules: state.refontRules,
     showTips: state.showTips,
     showQuickStyleSize: state.showQuickStyleSize,
+    sizeButtonModifiers: state.sizeButtonModifiers,
     inlineTextShapeR: state.inlineTextShapeR,
     dehyphenateTextShapeR: state.dehyphenateTextShapeR,
     preserveTextShapeRSpaces: state.preserveTextShapeRSpaces,
@@ -221,6 +222,7 @@ const SettingsModal = React.memo(function SettingsModal() {
   const [showQuickStyleSize, setShowQuickStyleSize] = React.useState(
     context.state.showQuickStyleSize !== false
   );
+  const [sizeButtonModifiers, setSizeButtonModifiers] = React.useState(context.state.sizeButtonModifiers === true);
   const [inlineTextShapeR, setInlineTextShapeR] = React.useState(
     context.state.inlineTextShapeR === true
   );
@@ -525,6 +527,10 @@ const SettingsModal = React.memo(function SettingsModal() {
   };
   const changeShowQuickStyleSize = (e) => {
     setShowQuickStyleSize(e.target.checked);
+    setEdited(true);
+  };
+  const changeSizeButtonModifiers = (e) => {
+    setSizeButtonModifiers(e.target.checked);
     setEdited(true);
   };
 
@@ -1049,6 +1055,9 @@ const SettingsModal = React.memo(function SettingsModal() {
         type: "setShowTips",
         value: showTips,
       });
+    }
+    if (sizeButtonModifiers !== (context.state.sizeButtonModifiers === true)) {
+      context.dispatch({ type: "setSizeButtonModifiers", value: sizeButtonModifiers });
     }
     if (showQuickStyleSize !== context.state.showQuickStyleSize) {
       context.dispatch({
@@ -1810,6 +1819,12 @@ const SettingsModal = React.memo(function SettingsModal() {
                       {locale.settingsQuickStyleSizeStepHint || "Sets the increment used when editing size presets."}
                     </div>
                   </div>
+                )}
+                {renderToggle(
+                  sizeButtonModifiers,
+                  changeSizeButtonModifiers,
+                  locale.settingsSizeButtonModifiersLabel || "Shift and Ctrl change the step of the size buttons",
+                  locale.settingsSizeButtonModifiersHint || "Hold Shift while clicking + or − to double the step, Ctrl (Cmd on a Mac) to halve it."
                 )}
               </div>
             </div>

@@ -106,6 +106,7 @@ const storeFields = [
   "showTips",
   "seenFeatureTips",
   "showQuickStyleSize",
+  "sizeButtonModifiers",
   "inlineTextShapeR",
   "textShapeRPerformanceTipShown",
   "textShapeRUsageCount",
@@ -365,6 +366,7 @@ const initialState = {
   resizeTextBoxOnCenter: false,
   showTips: storage.data?.showTips !== false,
   showQuickStyleSize: storage.data?.showQuickStyleSize !== false,
+  sizeButtonModifiers: storage.data?.sizeButtonModifiers === true,
   inlineTextShapeR: storage.data?.inlineTextShapeR !== false,
   textShapeRPerformanceTipShown: storage.data?.textShapeRPerformanceTipShown === true,
   textShapeRPerformanceTipVisible: false,
@@ -1276,6 +1278,11 @@ const baseReducer = (state, action) => {
 
     case "setShowQuickStyleSize": {
       newState.showQuickStyleSize = !!action.value;
+      break;
+    }
+
+    case "setSizeButtonModifiers": {
+      newState.sizeButtonModifiers = !!action.value;
       break;
     }
 
