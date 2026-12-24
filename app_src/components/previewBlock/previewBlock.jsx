@@ -106,6 +106,7 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     readingOrder: state.readingOrder,
     resizeTextBoxOnCenter: state.resizeTextBoxOnCenter,
     textSizeIncrement: state.textSizeIncrement,
+    sizeButtonModifiers: state.sizeButtonModifiers,
     showTips: state.showTips,
     textShapeRPerformanceTipVisible: state.textShapeRPerformanceTipVisible,
     textShapeRUsageCount: state.textShapeRUsageCount,
@@ -1040,13 +1041,45 @@ const PreviewBlock = React.memo(function PreviewBlock() {
     }, context.state.readingOrder);
   }, [context.state, resetStoredSelections]);
 
-  const handleDecrease = React.useCallback(() => {
-    changeActiveLayerTextSize(-(context.state.textSizeIncrement || 1));
-  }, [context.state.textSizeIncrement]);
+  // When the setting is on, Shift doubles the step of the size buttons and Ctrl (Cmd on a Mac) halves it
+  const stepFactor = React.useCallback((event) => {
+    if (!context.state.sizeButtonModifiers) return 1;
+    if (event.shiftKey) return 2;
+    return event.ctrlKey || event.metaKey ? 0.5 : 1;
+  }, [context.state.sizeButtonModifiers]);
 
-  const handleIncrease = React.useCallback(() => {
-    changeActiveLayerTextSize(context.state.textSizeIncrement || 1);
-  }, [context.state.textSizeIncrement]);
+  const clickStep = React.useCallback(
+    (event) => (context.state.textSizeIncrement || 1) * stepFactor(event),
+    [context.state.textSizeIncrement, stepFactor]
+  );
+
+  // While the pointer is on a size button the step box shows what a click would do; null elsewhere
+  const [hoverFactor, setHoverFactor] = React.useState(null);
+  const hovering = hoverFactor !== null;
+  const handleSizeHover = React.useCallback((event) => setHoverFactor(stepFactor(event)), [stepFactor]);
+  const handleSizeLeave = React.useCallback(() => setHoverFactor(null), []);
+
+  React.useEffect(() => {
+    if (!hovering) return undefined;
+    window.addEventListener("keydown", handleSizeHover);
+    window.addEventListener("keyup", handleSizeHover);
+    return () => {
+      window.removeEventListener("keydown", handleSizeHover);
+      window.removeEventListener("keyup", handleSizeHover);
+    };
+  }, [hovering, handleSizeHover]);
+
+  const shownStep = hovering && hoverFactor !== 1
+    ? (context.state.textSizeIncrement || 1) * hoverFactor
+    : context.state.textSizeIncrement || "";
+
+  const handleDecrease = React.useCallback((event) => {
+    changeActiveLayerTextSize(-clickStep(event));
+  }, [clickStep]);
+
+  const handleIncrease = React.useCallback((event) => {
+    changeActiveLayerTextSize(clickStep(event));
+  }, [clickStep]);
 
   const handlePrevLine = React.useCallback(() => {
     context.dispatch({ type: "prevLine" });
@@ -1329,14 +1362,14 @@ const PreviewBlock = React.memo(function PreviewBlock() {
           )}
           {uiVisible.previewSizeControls !== false && (
             <div className="preview-top_change-size-cont">
-              <button className="topcoat-icon-button--large" title={locale.layerTextSizeMinus} onClick={handleDecrease}>
+              <button className="topcoat-icon-button--large" title={locale.layerTextSizeMinus} onClick={handleDecrease} onMouseMove={handleSizeHover} onMouseLeave={handleSizeLeave}>
                 <FiMinusCircle size={18} />
               </button>
               <div className="preview-top_size-input">
-                <input min={1} max={99} type="number" value={context.state.textSizeIncrement || ""} onChange={handleIncrementChange} onBlur={handleIncrementBlur} className="topcoat-text-input" />
+                <input min={1} max={99} type="number" value={shownStep} onChange={handleIncrementChange} onBlur={handleIncrementBlur} className="topcoat-text-input" />
                 <span>px</span>
               </div>
-              <button className="topcoat-icon-button--large" title={locale.layerTextSizePlus} onClick={handleIncrease}>
+              <button className="topcoat-icon-button--large" title={locale.layerTextSizePlus} onClick={handleIncrease} onMouseMove={handleSizeHover} onMouseLeave={handleSizeLeave}>
                 <FiPlusCircle size={18} />
               </button>
             </div>

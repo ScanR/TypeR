@@ -141,6 +141,7 @@ const SECTIONS = [
     entries: [
       { title: "settingsQuickStyleSizeLabel", keywords: "taille size preset prereglage" },
       { title: "settingsQuickStyleSizeStepLabel", hint: "settingsQuickStyleSizeStepHint", parent: "settingsQuickStyleSizeLabel", keywords: "taille size pas increment" },
+      { title: "settingsSizeButtonModifiersLabel", hint: "settingsSizeButtonModifiersHint", keywords: "taille size pas increment shift ctrl" },
     ],
   },
   {

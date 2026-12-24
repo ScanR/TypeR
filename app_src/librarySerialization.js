@@ -109,7 +109,7 @@ export const EXPORTED_SETTINGS = [
   'autoClosePSD', 'checkUpdates', 'autoUpdate', 'currentFolderTagPriority', 'resizeTextBoxOnCenter', 'shortcut',
   'language', 'direction', 'readingOrder', 'autoCenterMode', 'smartPaste', 'pasteOnClick', 'smartPasteAutoClean',
   'smartPasteDistribute', 'smartPasteMinScale', 'smartPasteHyphenation', 'refontRules', 'showTips',
-  'showQuickStyleSize', 'inlineTextShapeR', 'textShapeRBubbleAware', 'dehyphenateTextShapeR',
+  'showQuickStyleSize', 'sizeButtonModifiers', 'inlineTextShapeR', 'textShapeRBubbleAware', 'dehyphenateTextShapeR',
   'preserveTextShapeRSpaces', 'autoScrollText', 'internalPadding', 'interpretMarkdown', 'styleSizeStep',
   'resetLineCounterOnPage', 'uiLayout', 'editorTheme', 'customThemes',
 ];
